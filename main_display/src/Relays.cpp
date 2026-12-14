@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include "Relays.h"
 #include "Settings.h"
 
 const int START_RELAY_PIN = 41;
@@ -15,7 +16,7 @@ void setupRelays() {
   digitalWrite(STOP_RELAY_PIN, LOW);
 }
 
-void updateRelays(bool startPressed, bool stopPressed) {
+void updateRelays(bool stopPressed) {
   if (stopPressed) {
     digitalWrite(STOP_RELAY_PIN, HIGH);
     stopCooldownStart = millis();

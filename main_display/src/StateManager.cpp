@@ -5,8 +5,12 @@
 
 void StateManager::setState(State newState) {
     if (currentState != newState) {
+        State previousState = currentState;
         currentState = newState;
         stateEnterTime = millis();
+        if (previousState == State::RUNNING) {
+            flushStats();
+        }
         if (newState == State::STOPPED) {
             // Notify remote that the motor has stopped while keeping the last set percentage
             extern LoRaManager& getGlobalLoRaManager();
@@ -45,15 +49,17 @@ int StateManager::getDisplayedPercentage() const {
 }
 
 void StateManager::setTargetPercentage(int percentage) {
-    targetPercentage = percentage;
-    displayedPercentage = percentage;
+    int safePercentage = constrain(percentage, 0, 100);
+    targetPercentage = safePercentage;
+    displayedPercentage = safePercentage;
     displayUpdateRequested = true;
     lastUpdateTime = millis();
 }
 
 void StateManager::setDirectPercentage(int percentage) {
-    targetPercentage = percentage;
-    displayedPercentage = percentage;
+    int safePercentage = constrain(percentage, 0, 100);
+    targetPercentage = safePercentage;
+    displayedPercentage = safePercentage;
     displayUpdateRequested = true;
     lastUpdateTime = millis();
 }

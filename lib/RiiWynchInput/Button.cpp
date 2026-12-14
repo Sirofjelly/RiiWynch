@@ -1,13 +1,25 @@
 #include "Button.h"
 
 Button::Button(uint8_t pin, uint8_t pullup_type, bool active_low)
-    : _pin(pin), _active_low(active_low) {
-    pinMode(_pin, pullup_type);
+    : _pin(pin),
+      _pullup_type(pullup_type),
+      _active_low(active_low),
+      _initialized(false),
+      _state(active_low ? HIGH : LOW),
+      _last_state(active_low ? HIGH : LOW) {}
+
+void Button::begin() {
+    pinMode(_pin, _pullup_type);
     _state = digitalRead(_pin);
     _last_state = _state;
+    _last_debounce_time = millis();
+    _initialized = true;
 }
 
 void Button::update() {
+    if (!_initialized) {
+        begin();
+    }
     int reading = digitalRead(_pin);
 
     // If the switch changed, due to noise or pressing:

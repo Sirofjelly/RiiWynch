@@ -2,6 +2,7 @@
 #include <RadioLib.h>
 #include <FreeRTOS.h>
 #include <semphr.h>
+#include <atomic>
 #include "Protocol.h"
 
 // LoRa pinout definitions
@@ -24,7 +25,11 @@ public:
     LoRaTransceiver();
     ~LoRaTransceiver();
 
+    static bool isValidBandwidth(float bw);
+    static bool isValidConfig(float freq, int power, int sf, int cr, float bw);
+
     bool begin(float freq = 868.0, int power = 14, int sf = 8, int cr = 5, float bw = 125.0);
+    bool isInitialized() const { return _initialized; }
     bool transmit(const RiiWynch::Protocol::Message& msg);
     bool transmitWithPriority(const RiiWynch::Protocol::Message& msg, MessagePriority priority);
     bool isMessageAvailable();
@@ -39,13 +44,14 @@ private:
     SX1262 radio;
     SemaphoreHandle_t loraMutex;
     volatile bool messageReady;
-    float lastRSSI;
-    unsigned long lastRSSIUpdate;
-    bool rssiIsStale; // True if RSSI couldn't be updated due to mutex timeout
+    volatile bool _initialized;
+    volatile float lastRSSI;
+    volatile unsigned long lastRSSIUpdate;
+    volatile bool rssiIsStale; // True if RSSI couldn't be updated due to mutex timeout
     static const unsigned long RSSI_STALE_THRESHOLD = 10000; // ms - RSSI older than this is considered stale
     
     // TX failure watchdog
-    uint8_t _consecutiveTxFailures = 0;
+    std::atomic<uint8_t> _consecutiveTxFailures{0};
     static const uint8_t TX_WATCHDOG_WARN = 3;   // Warn after this many consecutive TX failures
     static const uint8_t TX_WATCHDOG_CRIT = 10;  // Critical alert after this many consecutive TX failures
     void reportTxFailure(); // Increment watchdog counter and emit warn/critical log

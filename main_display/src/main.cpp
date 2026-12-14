@@ -83,35 +83,37 @@ void setup() {
   }, 75); // Reduced to 75ms to match remote responsiveness
 
   // Initialize existing subsystems
+  upButton.begin();
+  downButton.begin();
   setupButtons();
   setupRelays();
   setupServos();
   setupStartup();
   setupWebUI();
   display.begin();
-  display.update(state.getDisplayedPercentage(), loraManager.getRSSI(), profileManager.getCurrentModeName(), heartbeatManager.isRemoteConnected());
 
   // Initialize managers
   Serial.println("Initializing managers...");
   
-  // Load global settings (LoRa settings)
+  // Load global settings (LoRa settings) and stats
   loadGlobalSettings();
   loadStats();
   
-  // Initialize ProfileManager first as it sets up the initial profile
+  // Initialize ProfileManager before first display draw so mode name is valid
   profileManager.begin();
+  display.update(state.getDisplayedPercentage(), loraManager.getCurrentRSSI(), profileManager.getCurrentModeName(), heartbeatManager.isRemoteConnected());
   
   // Initialize LoRaManager
   if (!loraManager.begin()) {
     Serial.println("Failed to initialize LoRa Manager!");
+  } else {
+    // Send initial remote settings to ensure remote has valid configuration
+    delay(1000); // Give remote time to initialize
+    loraManager.sendRemoteSettings();
+    
+    // 🔄 Send initial mode information to remote
+    loraManager.sendModeUpdate(profileManager.getCurrentProfile());
   }
-  
-  // Send initial remote settings to ensure remote has valid configuration
-  delay(1000); // Give remote time to initialize
-  loraManager.sendRemoteSettings();
-  
-  // 🔄 Send initial mode information to remote
-  loraManager.sendModeUpdate(profileManager.getCurrentProfile());
   
   // Initialize HeartbeatManager
   if (!heartbeatManager.begin()) {
@@ -144,7 +146,6 @@ void loop() {
   // Cache button and remote request states for this loop iteration
   bool localStartPressed = isStartPressed();
   bool remoteStartRequested = loraManager.getStartMotorRequest();
-  bool startRequested = localStartPressed || remoteStartRequested;
   bool localStopPressed = isStopPressed();
   bool remoteStopRequested = loraManager.getStopMotorRequest();
   
@@ -153,23 +154,9 @@ void loop() {
   bool localStopJustPressed = localStopPressed && !previousLocalStopPressed;
   bool localStopJustReleased = !localStopPressed && previousLocalStopPressed;
 
-  // Handle start button / remote start acceptance
-  StateManager::State stateBeforeStart = state.getState();
-  bool canAcceptRemoteStart = remoteStartRequested &&
-                              (stateBeforeStart == StateManager::State::IDLE ||
-                               stateBeforeStart == StateManager::State::RUNNING) &&
-                              !localStopPressed &&
-                              !isStopRelayInCooldown();
-  if (startRequested) {
-    state.start();
-    if (canAcceptRemoteStart && state.getState() == StateManager::State::RUNNING) {
-      loraManager.sendStartAccepted();
-    }
-  }
-  
-  // Handle local stop button with new hold-to-stay-stopped logic
-  if (localStopJustPressed) {
-    // Local stop button was just pressed - enter stop state (no timeout)
+  // Stop inputs always take precedence over start requests
+  if (localStopJustPressed || (localStopPressed && state.getState() == StateManager::State::RUNNING)) {
+    // Local stop button pressed - enter stop state (no timeout while held)
     state.stop();
   } else if (localStopPressed) {
     // Local stop button is being held - maintain stop state
@@ -179,9 +166,23 @@ void loop() {
     state.shouldStayStopped(false);
   }
   
-  // Handle remote stop request with timeout (old behavior)
-  if (remoteStopRequested) {
-    state.stopWithTimeout(stopCooldownDuration); // Remote stops get 5 second timeout
+  // Handle remote stop request with timeout (when not overridden by local stop hold)
+  if (remoteStopRequested && !localStopPressed) {
+    state.stopWithTimeout(stopCooldownDuration);
+  }
+
+  // Handle start button / remote start acceptance only when stop is not active
+  bool startAllowed = !localStopPressed && !remoteStopRequested && !isStopRelayInCooldown();
+  bool startRequested = startAllowed && (localStartPressed || remoteStartRequested);
+  StateManager::State stateBeforeStart = state.getState();
+  bool canAcceptRemoteStart = startAllowed && remoteStartRequested &&
+                              (stateBeforeStart == StateManager::State::IDLE ||
+                               stateBeforeStart == StateManager::State::RUNNING);
+  if (startRequested) {
+    state.start();
+    if (canAcceptRemoteStart && state.getState() == StateManager::State::RUNNING) {
+      loraManager.sendStartAccepted();
+    }
   }
   
   // Update previous state for next iteration
@@ -191,8 +192,7 @@ void loop() {
   bool brakePressed = isBrakePressed();
 
   // Update hardware
-  updateRelays(state.getState() == StateManager::State::RUNNING, 
-               state.getState() == StateManager::State::STOPPED);
+  updateRelays(state.getState() == StateManager::State::STOPPED);
   updateServos(chokePressed, brakePressed);
 
   bool disconnectedLocalOverrideActive = !heartbeatManager.isRemoteConnected() &&
@@ -210,10 +210,10 @@ void loop() {
 
   // Update managers
   profileManager.update();
-  profileManager.checkModeSwitch(localStopPressed || remoteStopRequested);
+  profileManager.checkModeSwitch();
 
   loraManager.update();
-  heartbeatManager.update();
+  heartbeatManager.update(localStopPressed);
 
   // Display management
   handleDisplayUpdates(state.getState() == StateManager::State::STOPPED);
@@ -252,8 +252,7 @@ void handleDisplayUpdates(bool isStopped) {
   int dispPct = state.getDisplayedPercentage();
   const char* currentMode = profileManager.getCurrentModeName();
   float currentRssi = loraManager.getCurrentRSSI();
-  bool hasFreshRssi = currentRssi > -900.0f;
-  bool isConnected = heartbeatManager.isRemoteConnected() || hasFreshRssi;
+  bool isConnected = heartbeatManager.isRemoteConnected();
 
   bool shouldRefreshDisplay = false;
   unsigned long currentTime = millis();
@@ -284,28 +283,26 @@ void handleDisplayUpdates(bool isStopped) {
   int pctToSend = 0;
 
   if (displayUpdateMutex != NULL && xSemaphoreTake(displayUpdateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-      unsigned long currentTime = millis();
+      unsigned long now = millis();
 
       // Track percentage changes for stabilization delay
       if (dispPct != lastStableDisplayPct) {
           lastStableDisplayPct = dispPct;
-          lastPercentageChangeTime = currentTime;
+          lastPercentageChangeTime = now;
           Serial.printf("[Main Loop] Percentage changed to %d%%, starting stabilization timer\n", dispPct);
       }
 
       // Handle LoRa transmission with stabilization delay (rollover-safe comparison)
-      unsigned long timeSinceChange = currentTime - lastPercentageChangeTime;
+      unsigned long timeSinceChange = now - lastPercentageChangeTime;
       bool percentageHasStabilized = (timeSinceChange >= PERCENTAGE_STABILIZATION_DELAY);
 
-      unsigned long timeSinceLastTx = currentTime - lastLoRaTransmissionTime;
+      unsigned long timeSinceLastTx = now - lastLoRaTransmissionTime;
 
       // Check if we should send: percentage has stabilized, it's different from last sent, and throttle period has passed
       if (dispPct != lastSentDisplayPct && percentageHasStabilized &&
           (timeSinceLastTx >= LORA_TRANSMISSION_THROTTLE)) {
           shouldSendNow = true;
           pctToSend = dispPct;
-          lastSentDisplayPct = dispPct;
-          lastLoRaTransmissionTime = currentTime;
       } else if (dispPct != lastSentDisplayPct && !percentageHasStabilized) {
           // If we're waiting for stabilization, log it for debugging
           unsigned long timeRemaining = PERCENTAGE_STABILIZATION_DELAY - timeSinceChange;
@@ -320,17 +317,24 @@ void handleDisplayUpdates(bool isStopped) {
   // Perform LoRa transmission outside of mutex to avoid holding lock during I/O
   if (shouldSendNow) {
       Serial.printf("[Main Loop] Percentage stabilized at %d%%, syncing to remote\n", pctToSend);
-      loraManager.sendDisplayPercentage(pctToSend);
+      bool sent = loraManager.sendDisplayPercentage(pctToSend);
+      if (displayUpdateMutex != NULL && xSemaphoreTake(displayUpdateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+          lastLoRaTransmissionTime = millis();
+          if (sent) {
+              lastSentDisplayPct = pctToSend;
+          }
+          xSemaphoreGive(displayUpdateMutex);
+      }
   }
 
   // Send periodic mode updates when motor is not running to keep remote in sync
   bool motorRunning = (state.getState() == StateManager::State::RUNNING);
   if (!motorRunning && isConnected) {
-      unsigned long currentTime = millis();
-      if (currentTime - lastModeUpdateTime >= MODE_UPDATE_INTERVAL) {
+      unsigned long now = millis();
+      if (now - lastModeUpdateTime >= MODE_UPDATE_INTERVAL) {
           Serial.printf("[Main Loop] Sending periodic mode update: %s (motor not running)\n", currentMode);
           loraManager.sendModeUpdate(static_cast<uint8_t>(profileManager.getCurrentProfile()));
-          lastModeUpdateTime = currentTime;
+          lastModeUpdateTime = now;
       }
   }
 

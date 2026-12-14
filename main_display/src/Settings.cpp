@@ -50,20 +50,12 @@ unsigned long remoteStopDelayMs = 1000; // 1 second default delay
 // Define persistent statistics
 unsigned long totalStarts = 0;
 unsigned long totalRuntimeSeconds = 0;
+static unsigned long unsavedRuntimeSeconds = 0;
+static const unsigned long STATS_SAVE_INTERVAL_SECONDS = 60;
 
 void loadSettings() {
-  // Begin preferences with "riiwynch" namespace in read-write mode
-  if (!preferences.begin("riiwynch", false)) {
-    Serial.println("⚠️ Failed to initialize Preferences");
-    delay(1000);
-    return;
-  }
-  
-  // Load settings for the current profile
+  // loadSettingsForProfile() owns the Preferences session; avoid nested begin()/end().
   loadSettingsForProfile(currentProfile);
-  
-  // Close the preferences when done
-  preferences.end();
 }
 
 void saveSettings() {
@@ -94,7 +86,7 @@ void loadSettingsForProfile(int profileIndex) {
         starterRelayTime     = 1500;
         stage1SpeedPercentage = 30;
         stage1Duration        = 1000;
-        stage2SpeedPercentage = 60;
+        stage2SpeedPercentage = 100;
         stage2Duration        = 2000;
         stage3Duration        = 1500;
         gasIdleAngle         = 15;
@@ -104,9 +96,9 @@ void loadSettingsForProfile(int profileIndex) {
         stopCooldownDuration = 3000;
         manualMode           = (profileIndex == 3);
         
-        // Save these defaults to this profile's section
-        saveSettingsForProfile(profileIndex);
+        // Close this session before saveSettingsForProfile() opens its own session
         preferences.end();
+        saveSettingsForProfile(profileIndex);
         return;
     }
 
@@ -156,22 +148,22 @@ void saveSettingsForProfile(int profileIndex) {
     
     // Mark this profile as initialized
     String profileKey = "prof_init_" + String(profileIndex);
-    bool ok = preferences.putBool(profileKey.c_str(), true);
+    bool ok = preferences.putBool(profileKey.c_str(), true) > 0;
 
-    // Save all settings and check each result
-    ok &= preferences.putULong(String(baseKey + "starter").c_str(), starterRelayTime);
-    ok &= preferences.putInt(String(baseKey + "s1spd").c_str(), stage1SpeedPercentage);
-    ok &= preferences.putULong(String(baseKey + "s1dur").c_str(), stage1Duration);
-    ok &= preferences.putInt(String(baseKey + "s2spd").c_str(), stage2SpeedPercentage);
-    ok &= preferences.putULong(String(baseKey + "s2dur").c_str(), stage2Duration);
-    ok &= preferences.putULong(String(baseKey + "s3dur").c_str(), stage3Duration);
-    ok &= preferences.putInt(String(baseKey + "gasidle").c_str(), gasIdleAngle);
-    ok &= preferences.putInt(String(baseKey + "gasmax").c_str(), gasMaxAngle);
-    ok &= preferences.putInt(String(baseKey + "choke").c_str(), chokeAngle);
-    ok &= preferences.putInt(String(baseKey + "brake").c_str(), brakeAngle);
-    ok &= preferences.putULong(String(baseKey + "cooldown").c_str(), stopCooldownDuration);
+    // Save all settings and check each byte-count return value as a boolean
+    ok = ok && (preferences.putULong(String(baseKey + "starter").c_str(), starterRelayTime) > 0);
+    ok = ok && (preferences.putInt(String(baseKey + "s1spd").c_str(), stage1SpeedPercentage) > 0);
+    ok = ok && (preferences.putULong(String(baseKey + "s1dur").c_str(), stage1Duration) > 0);
+    ok = ok && (preferences.putInt(String(baseKey + "s2spd").c_str(), stage2SpeedPercentage) > 0);
+    ok = ok && (preferences.putULong(String(baseKey + "s2dur").c_str(), stage2Duration) > 0);
+    ok = ok && (preferences.putULong(String(baseKey + "s3dur").c_str(), stage3Duration) > 0);
+    ok = ok && (preferences.putInt(String(baseKey + "gasidle").c_str(), gasIdleAngle) > 0);
+    ok = ok && (preferences.putInt(String(baseKey + "gasmax").c_str(), gasMaxAngle) > 0);
+    ok = ok && (preferences.putInt(String(baseKey + "choke").c_str(), chokeAngle) > 0);
+    ok = ok && (preferences.putInt(String(baseKey + "brake").c_str(), brakeAngle) > 0);
+    ok = ok && (preferences.putULong(String(baseKey + "cooldown").c_str(), stopCooldownDuration) > 0);
     // Persist a deterministic value for backward compatibility with existing keys.
-    ok &= preferences.putBool(String(baseKey + "manual").c_str(), profileIndex == 3);
+    ok = ok && (preferences.putBool(String(baseKey + "manual").c_str(), profileIndex == 3) > 0);
 
     preferences.end();
 
@@ -198,10 +190,9 @@ void loadGlobalSettings() {
     if (!globalExists) {
         Serial.println("⚠️ Global settings not initialized — initializing with defaults.");
         
-        // Use current default values (already set above)
-        // Save these defaults
-        saveGlobalSettings();
+        // Close this session before saveGlobalSettings() opens its own session
         preferences.end();
+        saveGlobalSettings();
         return;
     }
 
@@ -242,17 +233,17 @@ void saveGlobalSettings() {
     }
     
     // Mark global settings as initialized
-    bool ok = preferences.putBool("global_init", true);
+    bool ok = preferences.putBool("global_init", true) > 0;
 
-    // Save all global settings and check each result
-    ok &= preferences.putFloat("global_freq", loraFrequency);
-    ok &= preferences.putInt("global_power", loraPower);
-    ok &= preferences.putInt("global_sf", loraSpreadingFactor);
-    ok &= preferences.putInt("global_cr", loraCodingRate);
-    ok &= preferences.putFloat("global_bw", loraBandwidth);
+    // Save all global settings and check each byte-count return value as a boolean
+    ok = ok && (preferences.putFloat("global_freq", loraFrequency) > 0);
+    ok = ok && (preferences.putInt("global_power", loraPower) > 0);
+    ok = ok && (preferences.putInt("global_sf", loraSpreadingFactor) > 0);
+    ok = ok && (preferences.putInt("global_cr", loraCodingRate) > 0);
+    ok = ok && (preferences.putFloat("global_bw", loraBandwidth) > 0);
     
     // Save remote-specific settings
-    ok &= preferences.putULong("stop_delay_ms", remoteStopDelayMs);
+    ok = ok && (preferences.putULong("stop_delay_ms", remoteStopDelayMs) > 0);
 
     preferences.end();
 
@@ -270,19 +261,31 @@ void loadStats() {
     }
     totalStarts = preferences.getULong("stats_starts", 0);
     totalRuntimeSeconds = preferences.getULong("stats_runtime", 0);
+    unsavedRuntimeSeconds = 0;
     preferences.end();
     Serial.printf("📊 Loaded Stats - Starts: %lu, Runtime: %lu sec\n", totalStarts, totalRuntimeSeconds);
 }
 
 void saveStats() {
-    if (!preferences.begin("riiwynch", true)) { // open in read-write
+    if (!preferences.begin("riiwynch", false)) { // false = read-write
         Serial.println("⚠️ Failed to initialize Preferences for stats");
         return;
     }
-    preferences.putULong("stats_starts", totalStarts);
-    preferences.putULong("stats_runtime", totalRuntimeSeconds);
+    bool ok = preferences.putULong("stats_starts", totalStarts) > 0;
+    ok = ok && (preferences.putULong("stats_runtime", totalRuntimeSeconds) > 0);
     preferences.end();
-    Serial.println("📊 Stats saved.");
+    if (ok) {
+        unsavedRuntimeSeconds = 0;
+        Serial.println("📊 Stats saved.");
+    } else {
+        Serial.println("⚠️ Failed to save stats to preferences.");
+    }
+}
+
+void flushStats() {
+    if (unsavedRuntimeSeconds > 0) {
+        saveStats();
+    }
 }
 
 void incrementStarts() {
@@ -292,12 +295,16 @@ void incrementStarts() {
 
 void addRuntime(unsigned long seconds) {
     totalRuntimeSeconds += seconds;
-    saveStats();
+    unsavedRuntimeSeconds += seconds;
+    if (unsavedRuntimeSeconds >= STATS_SAVE_INTERVAL_SECONDS) {
+        saveStats();
+    }
 }
 
 void resetStats() {
     totalStarts = 0;
     totalRuntimeSeconds = 0;
+    unsavedRuntimeSeconds = 0;
     saveStats();
     Serial.println("📊 Stats have been reset.");
 }

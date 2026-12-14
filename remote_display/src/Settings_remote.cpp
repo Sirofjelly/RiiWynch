@@ -1,5 +1,6 @@
 #include <Preferences.h>
 #include "Settings_remote.h"
+#include "LoRaTransceiver.h"
 
 // Create a preferences instance
 Preferences preferences;
@@ -13,21 +14,6 @@ float loraBandwidth = 125.0;      // kHz (standard)
 
 // Remote-specific settings - default values
 unsigned long remoteStopDelayMs = 1000; // 1 second default delay
-uint16_t snakeHighScore = 0;
-
-void loadSnakeHighScore() {
-    if (!preferences.begin("riiwynch_remote", true)) return;
-    snakeHighScore = preferences.getUShort("snake_hi", 0);
-    preferences.end();
-    Serial.printf("🎮 [Remote] Loaded Snake high score: %d\n", snakeHighScore);
-}
-
-void saveSnakeHighScore() {
-    if (!preferences.begin("riiwynch_remote", false)) return;
-    preferences.putUShort("snake_hi", snakeHighScore);
-    preferences.end();
-    Serial.printf("💾 [Remote] Saved Snake high score: %d\n", snakeHighScore);
-}
 
 // Global Settings Functions (LoRa settings for remote)
 void loadGlobalLoRaSettings() {
@@ -45,10 +31,9 @@ void loadGlobalLoRaSettings() {
     if (!globalExists) {
         Serial.println("⚠️ [Remote] Global settings not initialized — using defaults.");
         
-        // Use current default values (already set above)
-        // Save these defaults
-        saveGlobalLoRaSettings();
+        // Close this session before saveGlobalLoRaSettings() opens its own session
         preferences.end();
+        saveGlobalLoRaSettings();
         return;
     }
 
@@ -64,7 +49,7 @@ void loadGlobalLoRaSettings() {
     loraBandwidth = preferences.getFloat("global_bw", 125.0);
     
     // Load remote-specific settings
-    remoteStopDelayMs = preferences.getULong("stop_delay_ms", 1000);
+    remoteStopDelayMs = constrain(preferences.getULong("stop_delay_ms", 1000), 0UL, 30000UL);
     
     Serial.printf("✅ [Remote] Loaded global LoRa settings from preferences\n");
     Serial.printf("  Frequency: %.1f MHz (was %.1f)\n", loraFrequency, oldFreq);
@@ -89,17 +74,17 @@ void saveGlobalLoRaSettings() {
     }
     
     // Mark global settings as initialized
-    bool ok = preferences.putBool("global_init", true);
+    bool ok = preferences.putBool("global_init", true) > 0;
 
-    // Save all global settings and check each result
-    ok &= preferences.putFloat("global_freq", loraFrequency);
-    ok &= preferences.putInt("global_power", loraPower);
-    ok &= preferences.putInt("global_sf", loraSpreadingFactor);
-    ok &= preferences.putInt("global_cr", loraCodingRate);
-    ok &= preferences.putFloat("global_bw", loraBandwidth);
+    // Save all global settings and check each byte-count return value as a boolean
+    ok = ok && (preferences.putFloat("global_freq", loraFrequency) > 0);
+    ok = ok && (preferences.putInt("global_power", loraPower) > 0);
+    ok = ok && (preferences.putInt("global_sf", loraSpreadingFactor) > 0);
+    ok = ok && (preferences.putInt("global_cr", loraCodingRate) > 0);
+    ok = ok && (preferences.putFloat("global_bw", loraBandwidth) > 0);
     
     // Save remote-specific settings
-    ok &= preferences.putULong("stop_delay_ms", remoteStopDelayMs);
+    ok = ok && (preferences.putULong("stop_delay_ms", remoteStopDelayMs) > 0);
 
     preferences.end();
 
@@ -110,36 +95,41 @@ void saveGlobalLoRaSettings() {
     }
 }
 
-void applyReceivedLoRaSettings(float freq, int power, int sf, int cr, float bw) {
+bool applyReceivedLoRaSettings(float freq, int power, int sf, int cr, float bw) {
     Serial.printf("📡 [Remote] Received LoRa settings from main: freq=%.1f MHz, power=%d dBm, SF=%d, CR=%d, BW=%.1f kHz\n", 
                   freq, power, sf, cr, bw);
+
+    if (!LoRaTransceiver::isValidConfig(freq, power, sf, cr, bw)) {
+        Serial.println("⚠️ [Remote] Rejected invalid LoRa settings from main");
+        return false;
+    }
     
-    // Update global variables
+    // Update global variables; caller persists to NVS once radio restart succeeds
     loraFrequency = freq;
     loraPower = power;
     loraSpreadingFactor = sf;
     loraCodingRate = cr;
     loraBandwidth = bw;
     
-    // Save to EEPROM
-    saveGlobalLoRaSettings();
-    
-    Serial.println("✅ [Remote] LoRa settings applied and saved");
+    Serial.println("✅ [Remote] LoRa settings validated and staged");
+    return true;
 }
 
 void applyReceivedRemoteSettings(unsigned long stopDelayMs) {
-    Serial.printf("📡 [Remote] Received remote settings from main: stopDelayMs=%lu ms\n", stopDelayMs);
+    unsigned long clampedDelayMs = constrain(stopDelayMs, 0UL, 30000UL);
+    Serial.printf("📡 [Remote] Received remote settings from main: stopDelayMs=%lu ms (clamped %lu ms)\n",
+                  stopDelayMs, clampedDelayMs);
 
-    if (remoteStopDelayMs == stopDelayMs) {
+    if (remoteStopDelayMs == clampedDelayMs) {
         Serial.println("✅ [Remote] Remote settings already current");
         return;
     }
     
     // Update global variable
-    remoteStopDelayMs = stopDelayMs;
+    remoteStopDelayMs = clampedDelayMs;
     
     // Save to preferences
-    saveGlobalLoRaSettings(); // This now also saves remote settings
+    saveGlobalLoRaSettings();
     
     Serial.println("✅ [Remote] Remote settings applied and saved");
 } 

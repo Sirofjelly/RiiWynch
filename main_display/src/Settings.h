@@ -23,6 +23,7 @@ void saveGlobalSettings();
 // Declare statistics functions
 void loadStats();
 void saveStats();
+void flushStats();
 void incrementStarts();
 void addRuntime(unsigned long seconds);
 void resetStats();

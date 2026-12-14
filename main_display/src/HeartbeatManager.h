@@ -11,9 +11,10 @@ class ProfileManager; // Forward declaration
 class HeartbeatManager {
 public:
     HeartbeatManager(StateManager& stateMgr, DisplayManager& displayMgr);
+    ~HeartbeatManager();
     
     bool begin();
-    void update();
+    void update(bool localStopHeld = false);
     void onHeartbeatReceived();
     bool isRemoteConnected() const;
     void setProfileManager(ProfileManager* profMgr);
@@ -27,7 +28,7 @@ private:
     
     // Connection state
     unsigned long lastHeartbeatTime;
-    bool remoteConnected;
+    volatile bool remoteConnected;
     static const unsigned long HEARTBEAT_TIMEOUT = 2000; // ms
     static const unsigned long HEARTBEAT_HYSTERESIS = 200; // ms - extra time before declaring disconnected
     static const uint8_t TIMEOUT_CONFIRM_COUNT = 2; // Require N consecutive timeout checks before emergency stop
@@ -36,7 +37,12 @@ private:
     // Emergency stop recovery state
     bool inEmergencyStop;
     unsigned long emergencyStopStartTime;
-    static const unsigned long RECOVERY_TIMEOUT = 500; // 3 seconds as requested
+    static const unsigned long RECOVERY_TIMEOUT = 3000; // 3 seconds
+
+    // Deferred actions executed safely on Core 1 in update() instead of Core 0 task
+    bool pendingEmergencyStop;
+    bool pendingRecoveryExit;
+    unsigned long pendingDisconnectElapsedMs;
     
     // FreeRTOS task
     TaskHandle_t taskHandle;

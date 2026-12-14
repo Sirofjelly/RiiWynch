@@ -4,7 +4,7 @@
 // Global LoRa Settings functions
 void loadGlobalLoRaSettings();
 void saveGlobalLoRaSettings();
-void applyReceivedLoRaSettings(float freq, int power, int sf, int cr, float bw); // Apply settings from main
+bool applyReceivedLoRaSettings(float freq, int power, int sf, int cr, float bw); // Validate and apply settings from main
 void applyReceivedRemoteSettings(unsigned long stopDelayMs); // Apply remote settings from main
 
 // Global LoRa Settings (not profile-specific)
@@ -16,8 +16,3 @@ extern float loraBandwidth;      // kHz (7.8, 10.4, 15.6, 20.8, 31.25, 41.7, 62.
 
 // Remote-specific settings
 extern unsigned long remoteStopDelayMs; // Configurable delay before stopping motor (ms)
-
-// Snake Game High Score
-extern uint16_t snakeHighScore;
-void loadSnakeHighScore();
-void saveSnakeHighScore(); 

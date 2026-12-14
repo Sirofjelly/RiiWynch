@@ -18,15 +18,32 @@ bool MessageParser::deserialize(const uint8_t* buffer, size_t bufferSize, Messag
     }
     memcpy(&msg, buffer, sizeof(Message));
 
-    // Validate the message type against the full enum range.
-    // The previous check only allowed up to MODE_UPDATE, which incorrectly
-    // rejected newer ACK messages such as ACK_START_MOTOR.
-    const auto typeValue = static_cast<uint8_t>(msg.type);
-    const auto maxValue = static_cast<uint8_t>(MessageType::ACK_REMOTE_SETTINGS);
-    if (typeValue == static_cast<uint8_t>(MessageType::INVALID) || typeValue > maxValue) {
+    // Validate source device ID
+    if (msg.source != DeviceID::MAIN_DISPLAY && msg.source != DeviceID::REMOTE) {
         return false;
     }
-    return true;
+
+    // Validate the message type explicitly against all defined enum values
+    switch (msg.type) {
+        case MessageType::HEARTBEAT:
+        case MessageType::VALUE_SET:
+        case MessageType::DISPLAY_UPDATE:
+        case MessageType::ACK_VAL:
+        case MessageType::ACK_DSP:
+        case MessageType::BUTTON_PRESS:
+        case MessageType::START_MOTOR:
+        case MessageType::STOP_MOTOR:
+        case MessageType::KEEPALIVE:
+        case MessageType::LORA_SETTINGS:
+        case MessageType::REMOTE_SETTINGS:
+        case MessageType::MODE_UPDATE:
+        case MessageType::ACK_START_MOTOR:
+        case MessageType::ACK_REMOTE_SETTINGS:
+            return true;
+        case MessageType::INVALID:
+        default:
+            return false;
+    }
 }
 
 } // namespace Protocol

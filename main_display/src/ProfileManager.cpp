@@ -8,7 +8,13 @@ extern LoRaManager& getGlobalLoRaManager(); // 🔄 Forward declaration
 const char* ProfileManager::modeNames[4] = {"SURF", "SKIM", "SMOOTH", "MANUAL"};
 
 ProfileManager::ProfileManager(StateManager& stateMgr, DisplayManager& displayMgr, Button& up, Button& down)
-    : state(stateMgr), display(displayMgr), upButton(up), downButton(down), currentProfileIndex(0) {
+    : state(stateMgr),
+      display(displayMgr),
+      upButton(up),
+      downButton(down),
+      modeState(0),
+      currentProfile(0),
+      manualMode(false) {
 }
 
 void ProfileManager::begin() {
@@ -30,7 +36,7 @@ void ProfileManager::update() {
     display.updateModeDisplay();
 }
 
-void ProfileManager::checkModeSwitch(bool stopPressed) {
+void ProfileManager::checkModeSwitch() {
     // Check if both buttons are held down to switch modes
     if (upButton.isPressed() && downButton.isPressed()) {
         if (!upButtonWasPressed || !downButtonWasPressed) {

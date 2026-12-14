@@ -8,6 +8,7 @@ public:
 
     Button(uint8_t pin, uint8_t pullup_type = INPUT_PULLUP, bool active_low = true);
     
+    void begin();
     void update();
     
     void onPress(ButtonCallback callback);
@@ -19,7 +20,9 @@ public:
 
 private:
     uint8_t _pin;
+    uint8_t _pullup_type;
     bool _active_low;
+    bool _initialized = false;
     
     int _state;
     int _last_state;

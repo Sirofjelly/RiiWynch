@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include "LoRaTransceiver.h"
 #include "Protocol.h"
 
@@ -14,8 +15,8 @@ public:
     void sendValue(uint8_t percentage);
     void sendButtonPress(bool isPressed);
     void sendHeartbeat();
-    void sendStartMotor();
-    void sendStopMotor();
+    bool sendStartMotor();
+    bool sendStopMotor();
     void sendKeepalive();
     
     float getCurrentRSSI(); // RSSI from last valid Main Unit packet
@@ -36,7 +37,7 @@ private:
     void sendRemoteSettingsAck(unsigned long stopDelayMs);
 
     LoRaTransceiver transceiver;
-    uint16_t packetCounter = 0;
+    std::atomic<uint16_t> packetCounter{0};
 
     // Callbacks
     void (*_displayUpdateCallback)(int percentage, float rssi) = nullptr;

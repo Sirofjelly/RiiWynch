@@ -33,7 +33,7 @@ private:
     bool hasTimeout = false; // Track if current stop has a timeout
     unsigned long timeoutDuration = 0; // Duration for timeout
 
-    int targetPercentage;
+    int targetPercentage = 0;
     int displayedPercentage = 0;
     unsigned long lastUpdateTime = 0;
     const unsigned long updateInterval = 10;

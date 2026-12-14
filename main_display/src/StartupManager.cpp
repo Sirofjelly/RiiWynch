@@ -7,8 +7,6 @@
 #include "StartupManager.h"
 #include "ProfileManager.h"
 
-const int START_RELAY_PIN = 41;
-
 bool startupInProgress = false;
 
 extern StateManager& getGlobalStateManager();
@@ -22,10 +20,11 @@ int rampStartAngle = 0;
 int rampTargetAngle = 0;
 
 int percentageToAngle(int p) {
+  p = constrain(p, 0, 100);
   if (p < 5) return 0;
   if (p == 5) return gasIdleAngle;
-  float step = float(p - 5) / 95.0;
-  return gasIdleAngle + step * (gasMaxAngle - gasIdleAngle);
+  float step = float(p - 5) / 95.0f;
+  return gasIdleAngle + static_cast<int>(step * (gasMaxAngle - gasIdleAngle));
 }
 
 int calculateTargetAngle() {
@@ -78,7 +77,12 @@ void updateStartup(bool startPressed, bool stopPressed, bool disconnectedLocalOv
       break;
 
     case WAIT_FOR_IDLE_REACHED:
-      if (manualMode) break; // skip this state in manual mode
+      if (manualMode) {
+        // Switched to manual before cranking started: reset cleanly to IDLE
+        startupInProgress = false;
+        currentState = IDLE;
+        break;
+      }
       if (millis() - stateStartTime >= 300) {
         digitalWrite(START_RELAY_PIN, LOW);
         stateStartTime = millis();
@@ -105,47 +109,66 @@ void updateStartup(bool startPressed, bool stopPressed, bool disconnectedLocalOv
       break;
 
     case RAMP_STAGE_1: {
-      if (manualMode) break;
-      float progress = float(millis() - stateStartTime) / stage1Duration;
+      if (manualMode) {
+        // Engine already started; hand over cleanly to manual throttle control
+        currentState = MANUAL_CONTROL;
+        startupInProgress = false;
+        break;
+      }
+      float progress = (stage1Duration == 0)
+        ? 1.0f
+        : float(millis() - stateStartTime) / float(stage1Duration);
       if (progress >= 1.0f) {
         gasServo.write(rampTargetAngle);
         rampStartAngle = rampTargetAngle;
-        rampTargetAngle = gasMaxAngle; // 100%
+        rampTargetAngle = percentageToAngle(stage2SpeedPercentage);
         stateStartTime = millis();
         currentState = RAMP_STAGE_2;
       } else {
-        int angle = rampStartAngle + progress * (rampTargetAngle - rampStartAngle);
+        int angle = rampStartAngle + static_cast<int>(progress * (rampTargetAngle - rampStartAngle));
         gasServo.write(angle);
       }
       break;
     }
 
     case RAMP_STAGE_2: {
-      if (manualMode) break;
-      float progress = float(millis() - stateStartTime) / stage2Duration;
+      if (manualMode) {
+        currentState = MANUAL_CONTROL;
+        startupInProgress = false;
+        break;
+      }
+      float progress = (stage2Duration == 0)
+        ? 1.0f
+        : float(millis() - stateStartTime) / float(stage2Duration);
       if (progress >= 1.0f) {
-        gasServo.write(gasMaxAngle);
-        rampStartAngle = gasMaxAngle;
+        gasServo.write(rampTargetAngle);
+        rampStartAngle = rampTargetAngle;
         rampTargetAngle = calculateTargetAngle();
         stateStartTime = millis();
         currentState = RAMP_STAGE_3;
       } else {
-        int angle = rampStartAngle + progress * (rampTargetAngle - rampStartAngle);
+        int angle = rampStartAngle + static_cast<int>(progress * (rampTargetAngle - rampStartAngle));
         gasServo.write(angle);
       }
       break;
     }
 
     case RAMP_STAGE_3: {
-      if (manualMode) break;
-      float progress = float(millis() - stateStartTime) / stage3Duration;
+      if (manualMode) {
+        currentState = MANUAL_CONTROL;
+        startupInProgress = false;
+        break;
+      }
+      float progress = (stage3Duration == 0)
+        ? 1.0f
+        : float(millis() - stateStartTime) / float(stage3Duration);
 
       if (disconnectedLocalOverrideActive) {
         int requestedTargetAngle = calculateTargetAngle();
         if (requestedTargetAngle != rampTargetAngle) {
           int currentAngle = (progress >= 1.0f)
             ? rampTargetAngle
-            : (rampStartAngle + progress * (rampTargetAngle - rampStartAngle));
+            : (rampStartAngle + static_cast<int>(progress * (rampTargetAngle - rampStartAngle)));
           Serial.printf("[Startup] Stage 3 retarget while remote disconnected: %d -> %d\n",
                         rampTargetAngle, requestedTargetAngle);
           rampStartAngle = currentAngle;
@@ -160,7 +183,7 @@ void updateStartup(bool startPressed, bool stopPressed, bool disconnectedLocalOv
         currentState = MANUAL_CONTROL;
         startupInProgress = false;
       } else {
-        int angle = rampStartAngle + progress * (rampTargetAngle - rampStartAngle);
+        int angle = rampStartAngle + static_cast<int>(progress * (rampTargetAngle - rampStartAngle));
         gasServo.write(angle);
       }
       break;

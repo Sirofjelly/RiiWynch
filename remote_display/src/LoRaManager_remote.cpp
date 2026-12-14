@@ -74,16 +74,18 @@ void LoRaManager_remote::handleMessage(const RiiWynch::Protocol::Message& msg) {
     }
     
     switch (msg.type) {
-        case RiiWynch::Protocol::MessageType::DISPLAY_UPDATE:
-            Serial.printf("[LORA RX] DSP: %d%%\n", msg.payload.percentage);
-            sendAck(RiiWynch::Protocol::MessageType::ACK_DSP, msg.payload.percentage);
+        case RiiWynch::Protocol::MessageType::DISPLAY_UPDATE: {
+            uint8_t clampedPct = static_cast<uint8_t>(constrain(static_cast<int>(msg.payload.percentage), 0, 100));
+            Serial.printf("[LORA RX] DSP: %u%% (raw %u%%)\n", clampedPct, msg.payload.percentage);
+            sendAck(RiiWynch::Protocol::MessageType::ACK_DSP, clampedPct);
             if (_displayUpdateCallback) {
-                _displayUpdateCallback(msg.payload.percentage, transceiver.getCurrentRSSI());
+                _displayUpdateCallback(clampedPct, transceiver.getCurrentRSSI());
             }
             break;
+        }
 
         case RiiWynch::Protocol::MessageType::ACK_VAL:
-             if (waitingForValAck && msg.payload.percentage == lastSentValPct) {
+            if (waitingForValAck && msg.payload.percentage == lastSentValPct) {
                 Serial.printf("[LORA RX] ACK for VAL %d%% received.\n", msg.payload.percentage);
                 waitingForValAck = false;
                 if (_ackForValueCallback) {
@@ -92,28 +94,44 @@ void LoRaManager_remote::handleMessage(const RiiWynch::Protocol::Message& msg) {
             }
             break;
 
-        case RiiWynch::Protocol::MessageType::LORA_SETTINGS:
+        case RiiWynch::Protocol::MessageType::LORA_SETTINGS: {
             Serial.println("[LORA RX] LoRa settings received from main");
-            // Apply the received LoRa settings
-            applyReceivedLoRaSettings(
-                msg.payload.loraSettings.frequency,
-                (int)msg.payload.loraSettings.power,
-                (int)msg.payload.loraSettings.spreadingFactor,
-                (int)msg.payload.loraSettings.codingRate,
-                msg.payload.loraSettings.bandwidth
-            );
-            // Notify callback that settings were received and applied
-            if (_loraSettingsReceivedCallback) {
-                _loraSettingsReceivedCallback();
+            float prevFreq = loraFrequency;
+            int prevPower = loraPower;
+            int prevSF = loraSpreadingFactor;
+            int prevCR = loraCodingRate;
+            float prevBW = loraBandwidth;
+
+            if (!applyReceivedLoRaSettings(
+                    msg.payload.loraSettings.frequency,
+                    static_cast<int>(msg.payload.loraSettings.power),
+                    static_cast<int>(msg.payload.loraSettings.spreadingFactor),
+                    static_cast<int>(msg.payload.loraSettings.codingRate),
+                    msg.payload.loraSettings.bandwidth)) {
+                break;
+            }
+
+            if (restart()) {
+                saveGlobalLoRaSettings();
+                if (_loraSettingsReceivedCallback) {
+                    _loraSettingsReceivedCallback();
+                }
+            } else {
+                Serial.println("⚠️ [LORA RX] Restart failed with received settings — rolling back");
+                loraFrequency = prevFreq;
+                loraPower = prevPower;
+                loraSpreadingFactor = prevSF;
+                loraCodingRate = prevCR;
+                loraBandwidth = prevBW;
+                restart();
             }
             break;
+        }
 
         case RiiWynch::Protocol::MessageType::REMOTE_SETTINGS:
             Serial.println("[LORA RX] Remote settings received from main");
-            // Apply the received remote settings
             applyReceivedRemoteSettings(msg.payload.remoteSettings.stopDelayMs);
-            sendRemoteSettingsAck(msg.payload.remoteSettings.stopDelayMs);
-            // Notify callback that settings were received and applied
+            sendRemoteSettingsAck(remoteStopDelayMs);
             if (_remoteSettingsReceivedCallback) {
                 _remoteSettingsReceivedCallback();
             }
@@ -150,24 +168,25 @@ void LoRaManager_remote::handleMessage(const RiiWynch::Protocol::Message& msg) {
 }
 
 void LoRaManager_remote::sendValue(uint8_t percentage) {
-    RiiWynch::Protocol::Message msg;
+    uint8_t clampedPct = static_cast<uint8_t>(constrain(static_cast<int>(percentage), 0, 100));
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::VALUE_SET;
     msg.source = RiiWynch::Protocol::DeviceID::REMOTE;
     msg.packetCounter = packetCounter++;
-    msg.payload.percentage = percentage;
+    msg.payload.percentage = clampedPct;
 
     if (transceiver.transmit(msg)) {
-        Serial.printf("[LORA TX] VAL: %d%%\n", percentage);
-        lastSentValPct = percentage;
+        Serial.printf("[LORA TX] VAL: %u%%\n", clampedPct);
+        lastSentValPct = clampedPct;
         lastValSendTime = millis();
         waitingForValAck = true;
     } else {
-        Serial.printf("[LORA TX] Failed to send VAL: %d%%\n", percentage);
+        Serial.printf("[LORA TX] Failed to send VAL: %u%%\n", clampedPct);
     }
 }
 
 void LoRaManager_remote::sendButtonPress(bool isPressed) {
-    RiiWynch::Protocol::Message msg;
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::BUTTON_PRESS;
     msg.source = RiiWynch::Protocol::DeviceID::REMOTE;
     msg.packetCounter = packetCounter++;
@@ -176,35 +195,39 @@ void LoRaManager_remote::sendButtonPress(bool isPressed) {
 }
 
 void LoRaManager_remote::sendHeartbeat() {
-    RiiWynch::Protocol::Message msg;
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::HEARTBEAT;
     msg.source = RiiWynch::Protocol::DeviceID::REMOTE;
     msg.packetCounter = packetCounter++;
     transceiver.transmit(msg);
 }
 
-void LoRaManager_remote::sendStartMotor() {
-    RiiWynch::Protocol::Message msg;
+bool LoRaManager_remote::sendStartMotor() {
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::START_MOTOR;
     msg.source = RiiWynch::Protocol::DeviceID::REMOTE;
     msg.packetCounter = packetCounter++;
     if (!transceiver.transmitWithPriority(msg, MessagePriority::CRITICAL_PRIORITY)) {
         Serial.println("[LORA TX] Failed to send START_MOTOR");
+        return false;
     }
+    return true;
 }
 
-void LoRaManager_remote::sendStopMotor() {
-    RiiWynch::Protocol::Message msg;
+bool LoRaManager_remote::sendStopMotor() {
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::STOP_MOTOR;
     msg.source = RiiWynch::Protocol::DeviceID::REMOTE;
     msg.packetCounter = packetCounter++;
     if (!transceiver.transmitWithPriority(msg, MessagePriority::CRITICAL_PRIORITY)) {
         Serial.println("[LORA TX] Failed to send STOP_MOTOR");
+        return false;
     }
+    return true;
 }
 
 void LoRaManager_remote::sendKeepalive() {
-    RiiWynch::Protocol::Message msg;
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::KEEPALIVE;
     msg.source = RiiWynch::Protocol::DeviceID::REMOTE;
     msg.packetCounter = packetCounter++;
@@ -214,7 +237,7 @@ void LoRaManager_remote::sendKeepalive() {
 }
 
 void LoRaManager_remote::sendAck(RiiWynch::Protocol::MessageType type, uint8_t percentage) {
-    RiiWynch::Protocol::Message msg;
+    RiiWynch::Protocol::Message msg{};
     msg.type = type;
     msg.source = RiiWynch::Protocol::DeviceID::REMOTE;
     msg.packetCounter = packetCounter++;
@@ -223,7 +246,7 @@ void LoRaManager_remote::sendAck(RiiWynch::Protocol::MessageType type, uint8_t p
 }
 
 void LoRaManager_remote::sendRemoteSettingsAck(unsigned long stopDelayMs) {
-    RiiWynch::Protocol::Message msg;
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::ACK_REMOTE_SETTINGS;
     msg.source = RiiWynch::Protocol::DeviceID::REMOTE;
     msg.packetCounter = packetCounter++;

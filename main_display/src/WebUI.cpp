@@ -1,11 +1,12 @@
 #include <WiFi.h>
 #include <WebServer.h>
-#include <EEPROM.h>
+#include <math.h>
 #include "Settings.h"
 #include "StateManager.h"
 #include "DisplayManager.h"
 #include "StartupManager.h"
 #include "LoRaManager.h"
+#include "LoRaTransceiver.h"
 #include "ProfileManager.h"
 
 const char* ssid = "RiiWynch";
@@ -110,7 +111,7 @@ void handleLoraPage() {
       const formData = new FormData(form);
       fetch('/saveLora', { method: 'POST', body: formData })
       .then(response => response.json())
-      .then(data => { if(data.success) { showStatusMessage('LoRa settings saved successfully'); } else { showStatusMessage('Error saving LoRa settings', false); } })
+      .then(data => { if(data.success) { showStatusMessage('LoRa settings saved successfully'); } else { showStatusMessage(data.error || 'Error saving LoRa settings', false); } })
       .catch(error => { showStatusMessage('Error saving LoRa settings: ' + error, false); });
       return false;
     }
@@ -176,7 +177,7 @@ void handleRoot() {
   html_content += "<div class=\"form-row\"><label>Stage 1 Time (ms):</label><input name=\"stage1Duration\" type=\"text\" value=\"" + String(stage1Duration) + "\"></div>";
   html_content += "<div class=\"form-row\"><label>Stage 2 Speed (%) :</label><input name=\"stage2Speed\" type=\"text\" value=\"" + String(stage2SpeedPercentage) + "\"></div>";
   html_content += "<div class=\"form-row\"><label>Stage 2 Time (ms):</label><input name=\"stage2Duration\" type=\"text\" value=\"" + String(stage2Duration) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Ramp-down Time Time (ms):</label><input name=\"stage3Duration\" type=\"text\" value=\"" + String(stage3Duration) + "\"></div>";
+  html_content += "<div class=\"form-row\"><label>Ramp-down Time (ms):</label><input name=\"stage3Duration\" type=\"text\" value=\"" + String(stage3Duration) + "\"></div>";
   html_content += "<div class=\"form-row\"><label>Gas Idle Angle (°):</label><input name=\"gasIdleAngle\" type=\"text\" value=\"" + String(gasIdleAngle) + "\"></div>";
   html_content += "<div class=\"form-row\"><label>Gas Max Angle (°):</label><input name=\"gasMaxAngle\" type=\"text\" value=\"" + String(gasMaxAngle) + "\"></div>";
   html_content += "<div class=\"form-row\"><label>Choke Angle (°):</label><input name=\"chokeAngle\" type=\"text\" value=\"" + String(chokeAngle) + "\"></div>";
@@ -258,56 +259,73 @@ void handleSetDefault() {
   unsigned long oldStarterTime = starterRelayTime;
   int oldGasIdle = gasIdleAngle;
   
-  // Parse values with careful type conversion and bounds checking
+  // Parse values with signed conversion and strict bounds clamping so negative or zero
+  // inputs cannot wrap unsigned durations or cause division by zero in StartupManager.
   if (server.hasArg("starterRelayTime")) {
-    starterRelayTime = server.arg("starterRelayTime").toInt();
+    long val = server.arg("starterRelayTime").toInt();
+    starterRelayTime = static_cast<unsigned long>(constrain(val, 100L, 10000L));
     Serial.printf("  Starter Relay Time: %lu (was %lu)\n", starterRelayTime, oldStarterTime);
   }
   
   if (server.hasArg("stage1Duration")) {
-    stage1Duration = server.arg("stage1Duration").toInt();
+    long val = server.arg("stage1Duration").toInt();
+    stage1Duration = static_cast<unsigned long>(constrain(val, 100L, 30000L));
   }
   
   if (server.hasArg("stage1Speed")) {
-    // Convert to float with bounds checking
-    stage1SpeedPercentage = server.arg("stage1Speed").toInt();
+    long val = server.arg("stage1Speed").toInt();
+    stage1SpeedPercentage = static_cast<int>(constrain(val, 5L, 100L));
   }
   
   if (server.hasArg("stage2Speed")) {
-    stage2SpeedPercentage = server.arg("stage2Speed").toInt();
+    long val = server.arg("stage2Speed").toInt();
+    stage2SpeedPercentage = static_cast<int>(constrain(val, 5L, 100L));
   }
   
   if (server.hasArg("stage2Duration")) {
-    stage2Duration = server.arg("stage2Duration").toInt();
+    long val = server.arg("stage2Duration").toInt();
+    stage2Duration = static_cast<unsigned long>(constrain(val, 100L, 30000L));
   }
   
   if (server.hasArg("stage3Duration")) {
-    stage3Duration = server.arg("stage3Duration").toInt();
+    long val = server.arg("stage3Duration").toInt();
+    stage3Duration = static_cast<unsigned long>(constrain(val, 100L, 30000L));
   }
   
   if (server.hasArg("gasIdleAngle")) {
-    gasIdleAngle = server.arg("gasIdleAngle").toInt();
+    long val = server.arg("gasIdleAngle").toInt();
+    gasIdleAngle = static_cast<int>(constrain(val, 0L, 180L));
     Serial.printf("  Gas Idle Angle: %d (was %d)\n", gasIdleAngle, oldGasIdle);
   }
   
   if (server.hasArg("gasMaxAngle")) {
-    gasMaxAngle = server.arg("gasMaxAngle").toInt();
+    long val = server.arg("gasMaxAngle").toInt();
+    gasMaxAngle = static_cast<int>(constrain(val, 0L, 180L));
+  }
+
+  // Ensure max angle is never below idle angle
+  if (gasMaxAngle < gasIdleAngle) {
+    gasMaxAngle = gasIdleAngle;
   }
   
   if (server.hasArg("chokeAngle")) {
-    chokeAngle = server.arg("chokeAngle").toInt();
+    long val = server.arg("chokeAngle").toInt();
+    chokeAngle = static_cast<int>(constrain(val, 0L, 180L));
   }
   
   if (server.hasArg("brakeAngle")) {
-    brakeAngle = server.arg("brakeAngle").toInt();
+    long val = server.arg("brakeAngle").toInt();
+    brakeAngle = static_cast<int>(constrain(val, 0L, 180L));
   }
   
   if (server.hasArg("stopCooldownDuration")) {
-    stopCooldownDuration = server.arg("stopCooldownDuration").toInt();
+    long val = server.arg("stopCooldownDuration").toInt();
+    stopCooldownDuration = static_cast<unsigned long>(constrain(val, 500L, 30000L));
   }
   
   if (server.hasArg("remoteStopDelayMs")) {
-    remoteStopDelayMs = server.arg("remoteStopDelayMs").toInt();
+    long val = server.arg("remoteStopDelayMs").toInt();
+    remoteStopDelayMs = static_cast<unsigned long>(constrain(val, 0L, 30000L));
     Serial.printf("  Remote Stop Delay: %lu ms\n", remoteStopDelayMs);
     
     // Send the new setting to the remote
@@ -323,14 +341,10 @@ void handleSetDefault() {
   // Also save global settings (like remoteStopDelayMs)
   saveGlobalSettings();
   
-  // Force a hard delay to ensure EEPROM write completes
-  delay(100);
-  
   // Verify the values were actually saved by reading them back
   unsigned long tempStarterTime = starterRelayTime;
   int tempGasIdle = gasIdleAngle;
   
-  // Re-load from EEPROM to verify
   loadSettingsForProfile(currentProfileIndex);
   
   Serial.printf("✅ Verification - Starter: %lu (expected %lu), Gas Idle: %d (expected %d)\n", 
@@ -390,62 +404,92 @@ void handleGetMode() {
 
 
 void handleSaveLora() {
-  Serial.println("💾 Saving LoRa values to EEPROM...");
-  
-  // First apply the values (same validation as handleSetLora)
+  Serial.println("💾 Validating and saving LoRa settings...");
+
+  float newFreq = loraFrequency;
+  int newPower = loraPower;
+  int newSF = loraSpreadingFactor;
+  int newCR = loraCodingRate;
+  float newBW = loraBandwidth;
+
   if (server.hasArg("loraFrequency")) {
-    float newFreq = server.arg("loraFrequency").toFloat();
-    if (newFreq >= 863.0 && newFreq <= 870.0) {
-      loraFrequency = newFreq;
+    newFreq = server.arg("loraFrequency").toFloat();
+    if (!isfinite(newFreq) || newFreq < 863.0f || newFreq > 870.0f) {
+      server.send(400, "application/json", "{\"success\":false,\"error\":\"Frequency must be 863.0 - 870.0 MHz\"}");
+      return;
     }
   }
-  
+
   if (server.hasArg("loraPower")) {
-    int newPower = server.arg("loraPower").toInt();
-    if (newPower >= 2 && newPower <= 22) {
-      loraPower = newPower;
+    newPower = server.arg("loraPower").toInt();
+    if (newPower < 2 || newPower > 22) {
+      server.send(400, "application/json", "{\"success\":false,\"error\":\"Power must be 2 - 22 dBm\"}");
+      return;
     }
   }
-  
+
   if (server.hasArg("loraSpreadingFactor")) {
-    int newSF = server.arg("loraSpreadingFactor").toInt();
-    if (newSF >= 7 && newSF <= 12) {
-      loraSpreadingFactor = newSF;
+    newSF = server.arg("loraSpreadingFactor").toInt();
+    if (newSF < 7 || newSF > 12) {
+      server.send(400, "application/json", "{\"success\":false,\"error\":\"Spreading Factor must be 7 - 12\"}");
+      return;
     }
   }
-  
+
   if (server.hasArg("loraCodingRate")) {
-    int newCR = server.arg("loraCodingRate").toInt();
-    if (newCR >= 5 && newCR <= 8) {
-      loraCodingRate = newCR;
+    newCR = server.arg("loraCodingRate").toInt();
+    if (newCR < 5 || newCR > 8) {
+      server.send(400, "application/json", "{\"success\":false,\"error\":\"Coding Rate must be 5 - 8\"}");
+      return;
     }
   }
-  
+
   if (server.hasArg("loraBandwidth")) {
-    float newBW = server.arg("loraBandwidth").toFloat();
-    if (newBW >= 7.8 && newBW <= 500.0) {
-      loraBandwidth = newBW;
+    newBW = server.arg("loraBandwidth").toFloat();
+    if (!LoRaTransceiver::isValidBandwidth(newBW)) {
+      server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid SX1262 Bandwidth (use 7.8, 10.4, 15.6, 20.8, 31.25, 41.7, 62.5, 125, 250, or 500 kHz)\"}");
+      return;
     }
   }
-  
-  // Save to EEPROM
-  saveGlobalSettings();
-  
-  // Restart LoRa with new settings
-  Serial.println("📡 Restarting LoRa with saved settings...");
+
+  // Backup previous working configuration for rollback if local radio restart fails
+  float prevFreq = loraFrequency;
+  int prevPower = loraPower;
+  int prevSF = loraSpreadingFactor;
+  int prevCR = loraCodingRate;
+  float prevBW = loraBandwidth;
+
+  loraFrequency = newFreq;
+  loraPower = newPower;
+  loraSpreadingFactor = newSF;
+  loraCodingRate = newCR;
+  loraBandwidth = newBW;
+
+  // CRITICAL: Send new LoRa settings to the Remote BEFORE switching this radio to the new
+  // frequency/SF/CR/BW, while the Remote is still listening on the old parameters.
+  Serial.println("📡 Sending new LoRa settings to remote on current link...");
+  getGlobalLoRaManager().sendLoRaSettings();
+  vTaskDelay(pdMS_TO_TICKS(50));
+  getGlobalLoRaManager().sendLoRaSettings();
+
+  // Now restart local LoRa with the new settings
+  Serial.println("📡 Restarting local LoRa with new settings...");
   bool restartSuccess = getGlobalLoRaManager().restart();
-  
+
   if (restartSuccess) {
-    // Send new settings to remote
-    Serial.println("📡 Sending saved LoRa settings to remote...");
-    getGlobalLoRaManager().sendLoRaSettings();
+    saveGlobalSettings();
+    server.send(200, "application/json", "{\"success\":true}");
+  } else {
+    // Roll back to previous working radio configuration
+    Serial.println("⚠️ LoRa restart failed — rolling back to previous settings");
+    loraFrequency = prevFreq;
+    loraPower = prevPower;
+    loraSpreadingFactor = prevSF;
+    loraCodingRate = prevCR;
+    loraBandwidth = prevBW;
+    getGlobalLoRaManager().restart();
+    server.send(500, "application/json", "{\"success\":false,\"error\":\"Failed to restart LoRa radio with new settings\"}");
   }
-  
-  // Return JSON response
-  String jsonResponse = "{";
-  jsonResponse += "\"success\":" + String(restartSuccess ? "true" : "false");
-  jsonResponse += "}";
-  server.send(200, "application/json", jsonResponse);
 }
 
 void handleResetStats() {

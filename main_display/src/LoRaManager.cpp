@@ -94,14 +94,15 @@ void LoRaManager::handleMessage(const RiiWynch::Protocol::Message& msg) {
     switch (msg.type) {
         case RiiWynch::Protocol::MessageType::VALUE_SET:
             if (heartbeatManager && heartbeatManager->isRemoteConnected()) {
-                Serial.printf("[LORA RX] VAL: %d%%\n", msg.payload.percentage);
-                state.setDirectPercentage(msg.payload.percentage);
-                display.update(msg.payload.percentage, getCurrentRSSI(), getGlobalProfileManager().getCurrentModeName(), heartbeatManager->isRemoteConnected());
-                sendAck(RiiWynch::Protocol::MessageType::ACK_VAL, msg.payload.percentage);
+                uint8_t clampedPct = static_cast<uint8_t>(constrain(static_cast<int>(msg.payload.percentage), 0, 100));
+                Serial.printf("[LORA RX] VAL: %u%% (raw %u%%)\n", clampedPct, msg.payload.percentage);
+                state.setDirectPercentage(clampedPct);
+                display.update(state.getDisplayedPercentage(), getCurrentRSSI(), getGlobalProfileManager().getCurrentModeName(), heartbeatManager->isRemoteConnected());
+                sendAck(RiiWynch::Protocol::MessageType::ACK_VAL, clampedPct);
                 
                 // Also send a DSP update back to confirm the state
                 vTaskDelay(pdMS_TO_TICKS(20));
-                sendDisplayPercentage(msg.payload.percentage);
+                sendDisplayPercentage(clampedPct);
 
                 // 🔄 Additionally, send the current mode so remote stays in sync
                 sendModeUpdate(static_cast<uint8_t>(getGlobalProfileManager().getCurrentProfile()));
@@ -160,50 +161,55 @@ void LoRaManager::handleMessage(const RiiWynch::Protocol::Message& msg) {
     }
 }
 
-void LoRaManager::sendDisplayPercentage(int percentage) {
-    RiiWynch::Protocol::Message msg;
+bool LoRaManager::sendDisplayPercentage(int percentage) {
+    uint8_t clampedPct = static_cast<uint8_t>(constrain(percentage, 0, 100));
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::DISPLAY_UPDATE;
     msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
     msg.packetCounter = packetCounter++;
-    msg.payload.percentage = percentage;
+    msg.payload.percentage = clampedPct;
 
     if (transceiver.transmit(msg)) {
-        Serial.printf("[LORA TX] DSP: %d%%\n", percentage);
+        Serial.printf("[LORA TX] DSP: %u%%\n", clampedPct);
         // Mutex-protected state update to avoid race with ACK handling and resend logic
         if (dspStateMutex != NULL && xSemaphoreTake(dspStateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-            lastSentDspPct = percentage;
+            lastSentDspPct = clampedPct;
             lastDspSendTime = millis();
             waitingForDspAck = true;
             xSemaphoreGive(dspStateMutex);
         }
+        return true;
     } else {
-        Serial.printf("[LORA TX] Failed to send DSP: %d%%\n", percentage);
+        Serial.printf("[LORA TX] Failed to send DSP: %u%%\n", clampedPct);
+        return false;
     }
 }
 
-void LoRaManager::sendLoRaSettings() {
-    RiiWynch::Protocol::Message msg;
+bool LoRaManager::sendLoRaSettings() {
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::LORA_SETTINGS;
     msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
     msg.packetCounter = packetCounter++;
     
     // Pack current LoRa settings into the message
     msg.payload.loraSettings.frequency = loraFrequency;
-    msg.payload.loraSettings.power = (int16_t)loraPower;
-    msg.payload.loraSettings.spreadingFactor = (uint8_t)loraSpreadingFactor;
-    msg.payload.loraSettings.codingRate = (uint8_t)loraCodingRate;
+    msg.payload.loraSettings.power = static_cast<int16_t>(loraPower);
+    msg.payload.loraSettings.spreadingFactor = static_cast<uint8_t>(loraSpreadingFactor);
+    msg.payload.loraSettings.codingRate = static_cast<uint8_t>(loraCodingRate);
     msg.payload.loraSettings.bandwidth = loraBandwidth;
 
-    if (transceiver.transmit(msg)) {
+    if (transceiver.transmitWithPriority(msg, MessagePriority::HIGH_PRIORITY)) {
         Serial.printf("[LORA TX] Settings sent: freq=%.1f MHz, power=%d dBm, SF=%d, CR=%d, BW=%.1f kHz\n", 
                       loraFrequency, loraPower, loraSpreadingFactor, loraCodingRate, loraBandwidth);
+        return true;
     } else {
         Serial.println("[LORA TX] Failed to send LoRa settings");
+        return false;
     }
 }
 
 void LoRaManager::sendRemoteSettings() {
-    RiiWynch::Protocol::Message msg;
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::REMOTE_SETTINGS;
     msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
     msg.packetCounter = packetCounter++;
@@ -222,7 +228,7 @@ void LoRaManager::sendRemoteSettings() {
 }
 
 void LoRaManager::sendStartAccepted() {
-    RiiWynch::Protocol::Message msg;
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::ACK_START_MOTOR;
     msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
     msg.packetCounter = packetCounter++;
@@ -235,7 +241,7 @@ void LoRaManager::sendStartAccepted() {
 }
 
 void LoRaManager::sendAck(RiiWynch::Protocol::MessageType type, uint8_t percentage) {
-    RiiWynch::Protocol::Message msg;
+    RiiWynch::Protocol::Message msg{};
     msg.type = type;
     msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
     msg.packetCounter = packetCounter++;
@@ -249,7 +255,7 @@ void LoRaManager::sendAck(RiiWynch::Protocol::MessageType type, uint8_t percenta
 }
 
 void LoRaManager::sendModeUpdate(uint8_t modeIdx) {
-    RiiWynch::Protocol::Message msg;
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::MODE_UPDATE;
     msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
     msg.packetCounter = packetCounter++;
@@ -279,7 +285,7 @@ bool LoRaManager::getStopMotorRequest() {
 }
 
 void LoRaManager::sendStopMotor() {
-    RiiWynch::Protocol::Message msg;
+    RiiWynch::Protocol::Message msg{};
     msg.type = RiiWynch::Protocol::MessageType::STOP_MOTOR;
     msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
     msg.packetCounter = packetCounter++;

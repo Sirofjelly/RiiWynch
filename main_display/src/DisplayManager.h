@@ -8,7 +8,6 @@ public:
   void update(int percentage, float rssi, const char* mode, bool isConnected);
   void updateText(const char* text);  // ✅ Public flashing display
   void clear();                       // ✅ Public clear screen
-  void init();
   
   // Mode display protection methods
   void startModeDisplay(const char* modeText, unsigned long displayDuration = 1000);

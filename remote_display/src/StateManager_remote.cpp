@@ -28,14 +28,6 @@ void StateManager_remote::switchToMenu() {
     resetMenuActivityTimer();
 }
 
-void StateManager_remote::switchToGame() {
-    _currentState = State::GAME;
-}
-
-void StateManager_remote::switchToGameOver() {
-    _currentState = State::GAME_OVER;
-}
-
 int StateManager_remote::getTargetPercentage() const {
     return _targetPercentage;
 }
@@ -85,5 +77,5 @@ bool StateManager_remote::isMenuTimedOut(unsigned long timeout) const {
 }
 
 void StateManager_remote::setTargetPercentage(int percentage) {
-    _targetPercentage = percentage;
-} 
+    _targetPercentage = constrain(percentage, 0, 100);
+}

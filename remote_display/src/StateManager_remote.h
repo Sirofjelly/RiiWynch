@@ -3,7 +3,7 @@
 
 class StateManager_remote {
 public:
-    enum class State { IDLE, ARMING, CRUISING, MENU, GAME, GAME_OVER };
+    enum class State { IDLE, ARMING, CRUISING, MENU };
 
     StateManager_remote();
 
@@ -12,8 +12,6 @@ public:
     void switchToArming();
     void switchToCruising();
     void switchToMenu();
-    void switchToGame();
-    void switchToGameOver();
 
     int getTargetPercentage() const;
     int getShownPercentage() const;

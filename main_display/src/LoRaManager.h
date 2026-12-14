@@ -6,6 +6,7 @@
 #include "Protocol.h"
 #include <FreeRTOS.h>
 #include <semphr.h>
+#include <atomic>
 
 class HeartbeatManager; // Forward declaration
 
@@ -17,9 +18,9 @@ public:
     bool begin();
     bool restart(); // Restart LoRa with new settings
     void update();
-    void sendDisplayPercentage(int percentage);
+    bool sendDisplayPercentage(int percentage);
     void sendModeUpdate(uint8_t modeIdx); // 🔄 New: send current mode to remote
-    void sendLoRaSettings(); // Send current LoRa settings to remote
+    bool sendLoRaSettings(); // Send current LoRa settings to remote
     void sendRemoteSettings(); // Send remote-specific settings to remote
     void sendStartAccepted(); // Confirm that a remote start request was accepted
     void sendStopMotor();   // Notify remote that motor has stopped
@@ -40,7 +41,7 @@ private:
     DisplayManager& display;
     HeartbeatManager* heartbeatManager;
     
-    uint16_t packetCounter = 0;
+    std::atomic<uint16_t> packetCounter{0};
     
     bool _startMotorRequest = false;
     bool _stopMotorRequest = false;

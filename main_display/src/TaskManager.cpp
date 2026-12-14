@@ -37,8 +37,8 @@ void TaskManager::printTaskStatus() {
     Serial.printf("  Total tasks: %d\n", taskCount);
     
     // Print heap information
-    Serial.printf("  Free heap: %d bytes\n", esp_get_free_heap_size());
-    Serial.printf("  Minimum free heap: %d bytes\n", esp_get_minimum_free_heap_size());
+    Serial.printf("  Free heap: %lu bytes\n", static_cast<unsigned long>(esp_get_free_heap_size()));
+    Serial.printf("  Minimum free heap: %lu bytes\n", static_cast<unsigned long>(esp_get_minimum_free_heap_size()));
     
     // Task-specific status
     if (loraManager) {
