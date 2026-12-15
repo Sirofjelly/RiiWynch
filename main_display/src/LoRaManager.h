@@ -1,63 +1,64 @@
 #pragma once
 
 #include "StateManager.h"
-#include "DisplayManager.h"
+#include "ProfileManager.h"
 #include "LoRaTransceiver.h"
 #include "Protocol.h"
-#include <FreeRTOS.h>
-#include <semphr.h>
-#include <atomic>
-
-class HeartbeatManager; // Forward declaration
 
 class LoRaManager {
 public:
-    LoRaManager(StateManager& stateMgr, DisplayManager& displayMgr);
-    ~LoRaManager();
+    enum class ControlSource : uint8_t {
+        NONE = 0,
+        LOCAL = 1,
+        REMOTE = 2
+    };
+
+    LoRaManager(StateManager& stateMgr, ProfileManager& profileMgr);
 
     bool begin();
-    bool restart(); // Restart LoRa with new settings
-    void update();
-    bool sendDisplayPercentage(int percentage);
-    void sendModeUpdate(uint8_t modeIdx); // 🔄 New: send current mode to remote
-    bool sendLoRaSettings(); // Send current LoRa settings to remote
-    void sendRemoteSettings(); // Send remote-specific settings to remote
-    void sendStartAccepted(); // Confirm that a remote start request was accepted
-    void sendStopMotor();   // Notify remote that motor has stopped
-    float getRSSI();        // Access raw radio RSSI
-    float getCurrentRSSI(); // RSSI from last valid Remote packet
-    void updateRealTimeRSSI(); // Marks RSSI stale when no packet arrived recently
-    void setHeartbeatManager(HeartbeatManager* hbMgr);
 
-    bool getStartMotorRequest();
-    bool getStopMotorRequest();
-    
+    // Poll for incoming RemotePollPacket, apply commands/fail-safe, and immediately reply
+    // with a MainStatusPacket (Main never transmits unsolicited).
+    void pollAndRespond(bool localStopHeld, bool cooldownActive, bool startupRamping);
+
+    void onLocalStart();
+    void onLocalStop();
+
+    bool isRemoteConnected() const;
+    bool isRemoteRideActive() const;
+    ControlSource getControlSource() const { return _controlSource; }
+    const char* getControlSourceName() const;
+    uint16_t getActiveRideId() const { return _activeRideId; }
+
+    float getCurrentRSSI() const { return _transceiver.getCurrentRSSI(); }
+    unsigned long getLastRxAgeMs() const { return _transceiver.getLastRxAgeMs(); }
+    uint32_t getTxCount() const { return _transceiver.getTxCount(); }
+    uint32_t getRxCount() const { return _transceiver.getRxCount(); }
+    uint32_t getTxFailureCount() const { return _transceiver.getTxFailureCount(); }
+    uint32_t getRxErrorCount() const { return _transceiver.getRxErrorCount(); }
+
 private:
-    void handleMessage(const RiiWynch::Protocol::Message& msg);
-    void sendAck(RiiWynch::Protocol::MessageType type, uint8_t percentage);
+    void handleRemotePoll(const RiiWynch::Protocol::RemotePollPacket& poll,
+                          bool localStopHeld,
+                          bool cooldownActive,
+                          bool startupRamping);
+    void sendStatusReply(uint16_t ackSeq,
+                         bool localStopHeld,
+                         bool cooldownActive,
+                         bool startupRamping);
 
-    LoRaTransceiver transceiver;
-    StateManager& state;
-    DisplayManager& display;
-    HeartbeatManager* heartbeatManager;
-    
-    std::atomic<uint16_t> packetCounter{0};
-    
-    bool _startMotorRequest = false;
-    bool _stopMotorRequest = false;
-    
-    // State for resending DSP messages (protected by dspStateMutex)
-    bool waitingForDspAck = false;
-    uint8_t lastSentDspPct = 0;
-    unsigned long lastDspSendTime = 0;
-    static const unsigned long DSP_RESEND_INTERVAL = 200; // ms
+    LoRaTransceiver _transceiver;
+    StateManager& _state;
+    ProfileManager& _profile;
 
-    // State for reliably syncing Remote Stop Delay
-    bool waitingForRemoteSettingsAck = false;
-    unsigned long lastRemoteSettingsSendTime = 0;
-    unsigned long lastRemoteSettingsValue = 0;
-    static const unsigned long REMOTE_SETTINGS_RESEND_INTERVAL = 2000; // ms
+    ControlSource _controlSource = ControlSource::NONE;
+    uint16_t _activeRideId = 0;
+    uint16_t _lastTerminatedRideId = 0;
 
-    // Mutex to protect ACK/resend state from race conditions
-    SemaphoreHandle_t dspStateMutex = NULL;
-}; 
+    uint16_t _lastRemoteSessionId = 0;
+    uint8_t _lastAppliedRemoteSpeedSeq = 0;
+
+    bool _hasSeenRemote = false;
+    unsigned long _lastRemotePollMs = 0;
+    unsigned long _lastRemoteRunPacketMs = 0;
+};

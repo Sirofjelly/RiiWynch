@@ -42,14 +42,7 @@ extern unsigned long stopCooldownDuration;
 extern bool manualMode;
 extern StateManager state;
 
-// Global LoRa Settings (not profile-specific)
-extern float loraFrequency;      // MHz (863-870 for EU)
-extern int loraPower;            // dBm (2-22 for SX1262)
-extern int loraSpreadingFactor;  // 7-12
-extern int loraCodingRate;       // 5-8 
-extern float loraBandwidth;      // kHz (7.8, 10.4, 15.6, 20.8, 31.25, 41.7, 62.5, 125, 250, 500)
-
-// Remote-specific settings
+// Remote-specific settings (synced automatically in every MainStatusPacket reply)
 extern unsigned long remoteStopDelayMs; // Configurable delay before stopping motor (ms)
 
 // Persistent statistics

@@ -1,310 +1,196 @@
 #include "LoRaManager.h"
-#include "HeartbeatManager.h"
-#include "ProfileManager.h"
 #include "Settings.h"
 #include <Arduino.h>
 
-// Forward declarations for global accessors
-extern ProfileManager& getGlobalProfileManager();
+using namespace RiiWynch::Protocol;
 
-LoRaManager::LoRaManager(StateManager& stateMgr, DisplayManager& displayMgr)
-    : state(stateMgr), display(displayMgr), heartbeatManager(nullptr) {}
-
-LoRaManager::~LoRaManager() {
-    if (dspStateMutex != NULL) {
-        vSemaphoreDelete(dspStateMutex);
-        dspStateMutex = NULL;
-    }
-}
+LoRaManager::LoRaManager(StateManager& stateMgr, ProfileManager& profileMgr)
+    : _state(stateMgr), _profile(profileMgr) {}
 
 bool LoRaManager::begin() {
-    // Create mutex for protecting DSP ACK/resend state
-    dspStateMutex = xSemaphoreCreateMutex();
-    if (dspStateMutex == NULL) {
-        Serial.println("[LoRa] Failed to create DSP state mutex!");
+    bool ok = _transceiver.begin(
+        RadioConfig::FREQUENCY_MHZ,
+        RadioConfig::TX_POWER_DBM,
+        RadioConfig::SPREADING_FACTOR,
+        RadioConfig::CODING_RATE,
+        RadioConfig::BANDWIDTH_KHZ
+    );
+    if (!ok) {
+        Serial.println("[Main LoRa] Init failed — check SX1262 hardware connections");
+    }
+    return ok;
+}
+
+bool LoRaManager::isRemoteConnected() const {
+    if (!_hasSeenRemote) {
         return false;
     }
+    return (millis() - _lastRemotePollMs) <= TimingConfig::LINK_TIMEOUT_MS;
+}
 
-    // Use global LoRa settings from Settings.h
-    Serial.printf("[LoRa] Initializing with freq=%.1f MHz, power=%d dBm, SF=%d, CR=%d, BW=%.1f kHz\n",
-                  loraFrequency, loraPower, loraSpreadingFactor, loraCodingRate, loraBandwidth);
-    bool ok = transceiver.begin(loraFrequency, loraPower, loraSpreadingFactor, loraCodingRate, loraBandwidth);
-    if (!ok) {
-        Serial.println("[LoRa] Init failed — check hardware connections and LoRa config values");
+bool LoRaManager::isRemoteRideActive() const {
+    return _controlSource == ControlSource::REMOTE &&
+           _activeRideId != 0 &&
+           _state.getState() == StateManager::State::RUNNING;
+}
+
+const char* LoRaManager::getControlSourceName() const {
+    switch (_controlSource) {
+        case ControlSource::LOCAL:  return "LOCAL";
+        case ControlSource::REMOTE: return "REMOTE";
+        case ControlSource::NONE:
+        default:                    return "NONE";
     }
-    return ok;
 }
 
-bool LoRaManager::restart() {
-    Serial.println("[LoRa] Restarting with new settings...");
-    // Use updated global LoRa settings
-    Serial.printf("[LoRa] New settings: freq=%.1f MHz, power=%d dBm, SF=%d, CR=%d, BW=%.1f kHz\n", 
-                  loraFrequency, loraPower, loraSpreadingFactor, loraCodingRate, loraBandwidth);
-    bool ok = transceiver.begin(loraFrequency, loraPower, loraSpreadingFactor, loraCodingRate, loraBandwidth);
-    if (!ok) {
-        Serial.println("[LoRa] Restart failed — LoRa hardware may be unresponsive or settings are invalid");
+void LoRaManager::onLocalStart() {
+    if (_state.getState() == StateManager::State::IDLE) {
+        _controlSource = ControlSource::LOCAL;
+        _activeRideId = 0;
+        _state.start();
+        Serial.println("[Main] Local start engaged");
     }
-    return ok;
 }
 
-void LoRaManager::setHeartbeatManager(HeartbeatManager* hbMgr) {
-    heartbeatManager = hbMgr;
+void LoRaManager::onLocalStop() {
+    if (_controlSource == ControlSource::REMOTE && _activeRideId != 0) {
+        Serial.printf("[Main] Local stop overrode remote ride #%u\n", _activeRideId);
+        _lastTerminatedRideId = _activeRideId;
+    }
+    _activeRideId = 0;
+    _controlSource = ControlSource::NONE;
+    _state.stop();
 }
 
-void LoRaManager::update() {
-    RiiWynch::Protocol::Message msg;
-    if (transceiver.receive(msg)) {
-        // Any valid message from remote resets the heartbeat
-        if (heartbeatManager && msg.source == RiiWynch::Protocol::DeviceID::REMOTE) {
-            heartbeatManager->onHeartbeatReceived();
+void LoRaManager::pollAndRespond(bool localStopHeld, bool cooldownActive, bool startupRamping) {
+    RemotePollPacket poll{};
+    if (_transceiver.receivePoll(poll)) {
+        handleRemotePoll(poll, localStopHeld, cooldownActive, startupRamping);
+        sendStatusReply(poll.seq, localStopHeld, cooldownActive, startupRamping);
+    }
+
+    // Fast fail-safe: cut engine immediately if active remote ride stops receiving RUN polls
+    if (_controlSource == ControlSource::REMOTE && _state.getState() == StateManager::State::RUNNING) {
+        unsigned long elapsed = millis() - _lastRemoteRunPacketMs;
+        if (elapsed >= TimingConfig::REMOTE_RUN_FAILSAFE_MS) {
+            Serial.printf("[Main LoRa] FAILSAFE: no RUN poll for %lu ms — stopping ride #%u\n",
+                          elapsed, _activeRideId);
+            _lastTerminatedRideId = _activeRideId;
+            _activeRideId = 0;
+            _controlSource = ControlSource::NONE;
+            _state.stopWithTimeout(stopCooldownDuration);
         }
-        handleMessage(msg);
     }
 
-    // Handle resend logic for display updates (mutex-protected to avoid race with ACK handling)
-    bool shouldResend = false;
-    uint8_t pctToResend = 0;
-
-    if (dspStateMutex != NULL && xSemaphoreTake(dspStateMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-        if (waitingForDspAck && (millis() - lastDspSendTime > DSP_RESEND_INTERVAL)) {
-            shouldResend = true;
-            pctToResend = lastSentDspPct;
-        }
-        xSemaphoreGive(dspStateMutex);
-    }
-
-    // Perform resend outside mutex to avoid holding lock during I/O
-    if (shouldResend) {
-        Serial.printf("[LORA] Resending DSP: %d%%\n", pctToResend);
-        sendDisplayPercentage(pctToResend);
-    }
-
-    if (waitingForRemoteSettingsAck && (millis() - lastRemoteSettingsSendTime > REMOTE_SETTINGS_RESEND_INTERVAL)) {
-        Serial.printf("[LORA] Resending remote settings: stopDelayMs=%lu ms\n", lastRemoteSettingsValue);
-        sendRemoteSettings();
+    // Clear ownership once engine returns to IDLE
+    if (_state.getState() == StateManager::State::IDLE && _controlSource != ControlSource::NONE) {
+        _controlSource = ControlSource::NONE;
+        _activeRideId = 0;
     }
 }
 
-void LoRaManager::handleMessage(const RiiWynch::Protocol::Message& msg) {
-    // Ignore messages not from the remote
-    if (msg.source != RiiWynch::Protocol::DeviceID::REMOTE) {
-        return;
+void LoRaManager::handleRemotePoll(const RemotePollPacket& poll,
+                                   bool localStopHeld,
+                                   bool cooldownActive,
+                                   bool startupRamping) {
+    (void)startupRamping;
+    unsigned long now = millis();
+    _lastRemotePollMs = now;
+    _hasSeenRemote = true;
+
+    // Detect freshly booted Remote session: inherit Main's current speed & reset ride tracking
+    if (poll.sessionId != _lastRemoteSessionId) {
+        Serial.printf("[Main LoRa] New remote session 0x%04X (prev 0x%04X)\n",
+                      poll.sessionId, _lastRemoteSessionId);
+        if (_controlSource == ControlSource::REMOTE && _state.getState() == StateManager::State::RUNNING) {
+            Serial.println("[Main LoRa] Remote rebooted mid-ride — stopping engine");
+            _state.stopWithTimeout(stopCooldownDuration);
+        }
+        _lastRemoteSessionId = poll.sessionId;
+        _lastAppliedRemoteSpeedSeq = poll.reqSpeedSeq;
+        _lastTerminatedRideId = 0;
+        _activeRideId = 0;
+        if (_controlSource == ControlSource::REMOTE) {
+            _controlSource = ControlSource::NONE;
+        }
     }
-    
-    switch (msg.type) {
-        case RiiWynch::Protocol::MessageType::VALUE_SET:
-            if (heartbeatManager && heartbeatManager->isRemoteConnected()) {
-                uint8_t clampedPct = static_cast<uint8_t>(constrain(static_cast<int>(msg.payload.percentage), 0, 100));
-                Serial.printf("[LORA RX] VAL: %u%% (raw %u%%)\n", clampedPct, msg.payload.percentage);
-                state.setDirectPercentage(clampedPct);
-                display.update(state.getDisplayedPercentage(), getCurrentRSSI(), getGlobalProfileManager().getCurrentModeName(), heartbeatManager->isRemoteConnected());
-                sendAck(RiiWynch::Protocol::MessageType::ACK_VAL, clampedPct);
-                
-                // Also send a DSP update back to confirm the state
-                vTaskDelay(pdMS_TO_TICKS(20));
-                sendDisplayPercentage(clampedPct);
 
-                // 🔄 Additionally, send the current mode so remote stays in sync
-                sendModeUpdate(static_cast<uint8_t>(getGlobalProfileManager().getCurrentProfile()));
-            } else {
-                Serial.println("[LORA RX] Ignored VAL, remote not connected.");
-            }
+    // Apply Remote MENU speed changes (only when reqSpeedSeq advances)
+    if (poll.reqSpeedSeq != _lastAppliedRemoteSpeedSeq) {
+        uint8_t clampedPct = static_cast<uint8_t>(constrain(static_cast<int>(poll.reqSpeedPct), 0, 100));
+        Serial.printf("[Main LoRa] Remote speed update: %u%% (seq %u)\n", clampedPct, poll.reqSpeedSeq);
+        _state.setDirectPercentage(clampedPct);
+        _lastAppliedRemoteSpeedSeq = poll.reqSpeedSeq;
+    }
+
+    const bool desiredRun = (poll.flags & RemoteFlags::DESIRED_RUN) != 0;
+
+    if (desiredRun && poll.rideId != 0) {
+        if (_controlSource == ControlSource::REMOTE &&
+            _activeRideId == poll.rideId &&
+            _state.getState() == StateManager::State::RUNNING) {
+            // Ongoing remote ride supervision
+            _lastRemoteRunPacketMs = now;
+        } else if (_state.getState() == StateManager::State::IDLE &&
+                   !localStopHeld &&
+                   !cooldownActive &&
+                   poll.rideId != _lastTerminatedRideId) {
+            // Accept new remote start request
+            _controlSource = ControlSource::REMOTE;
+            _activeRideId = poll.rideId;
+            _lastRemoteRunPacketMs = now;
+            _state.start();
+            Serial.printf("[Main LoRa] Accepted remote ride #%u (session 0x%04X)\n",
+                          _activeRideId, _lastRemoteSessionId);
+        }
+    } else {
+        // Remote wants STOP / IDLE — only stop rides owned by Remote (never stop a LOCAL run)
+        if (_controlSource == ControlSource::REMOTE && _state.getState() == StateManager::State::RUNNING) {
+            Serial.printf("[Main LoRa] Remote stopped ride #%u\n", _activeRideId);
+            _lastTerminatedRideId = _activeRideId;
+            _activeRideId = 0;
+            _controlSource = ControlSource::NONE;
+            _state.stopWithTimeout(stopCooldownDuration);
+        }
+    }
+}
+
+void LoRaManager::sendStatusReply(uint16_t ackSeq,
+                                  bool localStopHeld,
+                                  bool cooldownActive,
+                                  bool startupRamping) {
+    MainStatusPacket reply{};
+    reply.ackSeq = ackSeq;
+    reply.activeRideId = isRemoteRideActive() ? _activeRideId : 0;
+
+    switch (_state.getState()) {
+        case StateManager::State::IDLE:
+            reply.engineState = static_cast<uint8_t>(MainEngineState::IDLE);
             break;
-
-        case RiiWynch::Protocol::MessageType::ACK_DSP:
-            // Mutex-protected ACK handling to avoid race with resend logic
-            if (dspStateMutex != NULL && xSemaphoreTake(dspStateMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-                if (waitingForDspAck && msg.payload.percentage == lastSentDspPct) {
-                    Serial.printf("[LORA RX] ACK for DSP %d%% received.\n", msg.payload.percentage);
-                    waitingForDspAck = false;
-                }
-                xSemaphoreGive(dspStateMutex);
-            }
+        case StateManager::State::RUNNING:
+            reply.engineState = static_cast<uint8_t>(startupRamping ? MainEngineState::STARTING
+                                                                    : MainEngineState::RUNNING);
             break;
-
-        case RiiWynch::Protocol::MessageType::ACK_REMOTE_SETTINGS:
-            if (waitingForRemoteSettingsAck && msg.payload.remoteSettings.stopDelayMs == lastRemoteSettingsValue) {
-                Serial.printf("[LORA RX] ACK_REMOTE_SETTINGS received: %lu ms\n", msg.payload.remoteSettings.stopDelayMs);
-                waitingForRemoteSettingsAck = false;
-            } else {
-                Serial.printf("[LORA RX] Ignored stale ACK_REMOTE_SETTINGS: %lu ms (expected %lu ms)\n",
-                              msg.payload.remoteSettings.stopDelayMs, lastRemoteSettingsValue);
-            }
-            break;
-
-        case RiiWynch::Protocol::MessageType::HEARTBEAT:
-            // Heartbeat is implicitly handled by the check at the start of update()
-            break;
-
-        case RiiWynch::Protocol::MessageType::BUTTON_PRESS:
-            // Button press handling can be added here if needed in the future
-            Serial.printf("[LORA RX] BTN: %s\n", msg.payload.isPressed ? "pressed" : "released");
-            break;
-
-        case RiiWynch::Protocol::MessageType::START_MOTOR:
-            Serial.println("[LORA RX] START_MOTOR");
-            _startMotorRequest = true;
-            break;
-
-        case RiiWynch::Protocol::MessageType::STOP_MOTOR:
-            Serial.println("[LORA RX] STOP_MOTOR");
-            _stopMotorRequest = true;
-            break;
-
-        case RiiWynch::Protocol::MessageType::KEEPALIVE:
-            // Also handled implicitly, but good to have an explicit case
-            break;
-
+        case StateManager::State::STOPPED:
         default:
-            Serial.printf("[LORA RX] Unknown message type: %d\n", static_cast<uint8_t>(msg.type));
+            reply.engineState = static_cast<uint8_t>(MainEngineState::STOPPED);
             break;
     }
-}
 
-bool LoRaManager::sendDisplayPercentage(int percentage) {
-    uint8_t clampedPct = static_cast<uint8_t>(constrain(percentage, 0, 100));
-    RiiWynch::Protocol::Message msg{};
-    msg.type = RiiWynch::Protocol::MessageType::DISPLAY_UPDATE;
-    msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
-    msg.packetCounter = packetCounter++;
-    msg.payload.percentage = clampedPct;
+    reply.speedPct = static_cast<uint8_t>(constrain(_state.getDisplayedPercentage(), 0, 100));
+    reply.speedSeq = _state.getSpeedSeq();
+    reply.ackSpeedSeq = _lastAppliedRemoteSpeedSeq;
+    reply.modeIdx = static_cast<uint8_t>(constrain(_profile.getCurrentProfile(), 0, 3));
+    reply.stopDelayMs = static_cast<uint16_t>(constrain(remoteStopDelayMs, 0UL, 30000UL));
 
-    if (transceiver.transmit(msg)) {
-        Serial.printf("[LORA TX] DSP: %u%%\n", clampedPct);
-        // Mutex-protected state update to avoid race with ACK handling and resend logic
-        if (dspStateMutex != NULL && xSemaphoreTake(dspStateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-            lastSentDspPct = clampedPct;
-            lastDspSendTime = millis();
-            waitingForDspAck = true;
-            xSemaphoreGive(dspStateMutex);
-        }
-        return true;
-    } else {
-        Serial.printf("[LORA TX] Failed to send DSP: %u%%\n", clampedPct);
-        return false;
+    uint8_t flags = 0;
+    if (cooldownActive) flags |= MainFlags::COOLDOWN_ACTIVE;
+    if (localStopHeld)  flags |= MainFlags::LOCAL_STOP_HELD;
+    if (_controlSource == ControlSource::LOCAL && _state.getState() == StateManager::State::RUNNING) {
+        flags |= MainFlags::LOCAL_CONTROL;
     }
+    if (startupRamping) flags |= MainFlags::STARTUP_RAMPING;
+    reply.flags = flags;
+
+    _transceiver.sendStatus(reply);
 }
-
-bool LoRaManager::sendLoRaSettings() {
-    RiiWynch::Protocol::Message msg{};
-    msg.type = RiiWynch::Protocol::MessageType::LORA_SETTINGS;
-    msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
-    msg.packetCounter = packetCounter++;
-    
-    // Pack current LoRa settings into the message
-    msg.payload.loraSettings.frequency = loraFrequency;
-    msg.payload.loraSettings.power = static_cast<int16_t>(loraPower);
-    msg.payload.loraSettings.spreadingFactor = static_cast<uint8_t>(loraSpreadingFactor);
-    msg.payload.loraSettings.codingRate = static_cast<uint8_t>(loraCodingRate);
-    msg.payload.loraSettings.bandwidth = loraBandwidth;
-
-    if (transceiver.transmitWithPriority(msg, MessagePriority::HIGH_PRIORITY)) {
-        Serial.printf("[LORA TX] Settings sent: freq=%.1f MHz, power=%d dBm, SF=%d, CR=%d, BW=%.1f kHz\n", 
-                      loraFrequency, loraPower, loraSpreadingFactor, loraCodingRate, loraBandwidth);
-        return true;
-    } else {
-        Serial.println("[LORA TX] Failed to send LoRa settings");
-        return false;
-    }
-}
-
-void LoRaManager::sendRemoteSettings() {
-    RiiWynch::Protocol::Message msg{};
-    msg.type = RiiWynch::Protocol::MessageType::REMOTE_SETTINGS;
-    msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
-    msg.packetCounter = packetCounter++;
-    
-    // Pack current remote settings into the message
-    msg.payload.remoteSettings.stopDelayMs = remoteStopDelayMs;
-
-    if (transceiver.transmit(msg)) {
-        Serial.printf("[LORA TX] Remote settings sent: stopDelayMs=%lu ms\n", remoteStopDelayMs);
-        lastRemoteSettingsValue = remoteStopDelayMs;
-        lastRemoteSettingsSendTime = millis();
-        waitingForRemoteSettingsAck = true;
-    } else {
-        Serial.println("[LORA TX] Failed to send remote settings");
-    }
-}
-
-void LoRaManager::sendStartAccepted() {
-    RiiWynch::Protocol::Message msg{};
-    msg.type = RiiWynch::Protocol::MessageType::ACK_START_MOTOR;
-    msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
-    msg.packetCounter = packetCounter++;
-
-    if (transceiver.transmitWithPriority(msg, MessagePriority::HIGH_PRIORITY)) {
-        Serial.println("[LORA TX] ACK_START_MOTOR");
-    } else {
-        Serial.println("[LORA TX] Failed to send ACK_START_MOTOR");
-    }
-}
-
-void LoRaManager::sendAck(RiiWynch::Protocol::MessageType type, uint8_t percentage) {
-    RiiWynch::Protocol::Message msg{};
-    msg.type = type;
-    msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
-    msg.packetCounter = packetCounter++;
-    msg.payload.percentage = percentage;
-
-    if (transceiver.transmit(msg)) {
-        Serial.printf("[LORA TX] ACK: %d%%\n", percentage);
-    } else {
-        Serial.printf("[LORA TX] Failed to send ACK for %d%%\n", percentage);
-    }
-}
-
-void LoRaManager::sendModeUpdate(uint8_t modeIdx) {
-    RiiWynch::Protocol::Message msg{};
-    msg.type = RiiWynch::Protocol::MessageType::MODE_UPDATE;
-    msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
-    msg.packetCounter = packetCounter++;
-    msg.payload.modeIndex = modeIdx;
-
-    if (transceiver.transmit(msg)) {
-        Serial.printf("[LORA TX] MODE_UPDATE: %d\n", modeIdx);
-    } else {
-        Serial.println("[LORA TX] Failed to send MODE_UPDATE");
-    }
-}
-
-bool LoRaManager::getStartMotorRequest() {
-    if (_startMotorRequest) {
-        _startMotorRequest = false;
-        return true;
-    }
-    return false;
-}
-
-bool LoRaManager::getStopMotorRequest() {
-    if (_stopMotorRequest) {
-        _stopMotorRequest = false;
-        return true;
-    }
-    return false;
-}
-
-void LoRaManager::sendStopMotor() {
-    RiiWynch::Protocol::Message msg{};
-    msg.type = RiiWynch::Protocol::MessageType::STOP_MOTOR;
-    msg.source = RiiWynch::Protocol::DeviceID::MAIN_DISPLAY;
-    msg.packetCounter = packetCounter++;
-
-    if (transceiver.transmitWithPriority(msg, MessagePriority::CRITICAL_PRIORITY)) {
-        Serial.println("[LORA TX] STOP_MOTOR");
-    } else {
-        Serial.println("[LORA TX] Failed to send STOP_MOTOR");
-    }
-}
-
-float LoRaManager::getRSSI() {
-    return transceiver.getRSSI();
-}
-
-float LoRaManager::getCurrentRSSI() {
-    return transceiver.getCurrentRSSI();
-}
-
-void LoRaManager::updateRealTimeRSSI() {
-    transceiver.updateRealTimeRSSI();
-} 

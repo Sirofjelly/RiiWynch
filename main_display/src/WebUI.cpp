@@ -34,40 +34,50 @@ extern DisplayManager display;
 extern unsigned long totalStarts;
 extern unsigned long totalRuntimeSeconds;
 
-// Global LoRa settings
-extern float loraFrequency;
-extern int loraPower;
-extern int loraSpreadingFactor;
-extern int loraCodingRate;
-extern float loraBandwidth;
-
 // Forward declarations
 extern StateManager& getGlobalStateManager();
 extern class LoRaManager& getGlobalLoRaManager();
 extern class ProfileManager& getGlobalProfileManager();
 
+void handleLoraStatus() {
+  LoRaManager& lora = getGlobalLoRaManager();
+  float rssi = lora.getCurrentRSSI();
+  unsigned long ageMs = lora.getLastRxAgeMs();
+  String json = "{";
+  json += "\"connected\":" + String(lora.isRemoteConnected() ? "true" : "false") + ",";
+  json += "\"rssi\":" + String(rssi <= -900.0f ? "null" : String(rssi, 1)) + ",";
+  json += "\"lastRxAgeMs\":" + String(ageMs == UINT32_MAX ? -1L : static_cast<long>(ageMs)) + ",";
+  json += "\"controlSource\":\"" + String(lora.getControlSourceName()) + "\",";
+  json += "\"activeRideId\":" + String(lora.getActiveRideId()) + ",";
+  json += "\"txCount\":" + String(lora.getTxCount()) + ",";
+  json += "\"rxCount\":" + String(lora.getRxCount()) + ",";
+  json += "\"txFailures\":" + String(lora.getTxFailureCount()) + ",";
+  json += "\"rxErrors\":" + String(lora.getRxErrorCount());
+  json += "}";
+  server.send(200, "application/json", json);
+}
+
 void handleLoraPage() {
-  loadGlobalSettings(); // Load global LoRa settings
+  using namespace RiiWynch::Protocol;
 
   String html_content = R"rawliteral(
 <!DOCTYPE html>
 <html>
 <head>
   <meta charset="UTF-8">
-  <title>RiiWynch LoRa Settings</title>
+  <title>RiiWynch LoRa Link</title>
   <style>
     body { background-color: #111; color: #00ffff; font-family: sans-serif; text-align: center; padding: 36px; margin-top: 100px; }
     .navbar { background-color: #222; overflow: hidden; position: fixed; top: 0; width: 100%; left: 0; z-index: 1000; }
     .navbar a { float: left; display: block; color: #00ffff; text-align: center; padding: 14px 16px; text-decoration: none; font-size: 1.8em; }
     .navbar a:hover { background-color: #ddd; color: black; }
     .navbar a.active { background-color: #ff00ff; color: white; }
-    h2 { font-size: 3.3em; margin-bottom: 35px; }
     h3 { font-size: 2.5em; margin: 35px 0 20px 0; color: #ff00ff; border-bottom: 2px solid #ff00ff; padding-bottom: 10px; }
-    .status-message { background-color: rgba(0, 255, 0, 0.2); color: #00ff00; padding: 18px; margin: 24px auto; border-radius: 13px; border: 2.75px solid #00ff00; max-width: 90%; font-size: 2em; display: none; }
-    .form-row { display: flex; align-items: center; justify-content: flex-start; margin: 18px auto; max-width: 900px; }
-    label { display: inline-block; width: 500px; text-align: right; margin-right: 40px; font-size: 2em; vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    input[type="text"] { width: 5ch; min-width: 5ch; max-width: 5ch; padding: 11px; background: transparent; border: 2.75px solid #ff00ff; color: #00ffff; font-family: sans-serif; font-size: 2em; border-radius: 13px; text-align: center; margin-left: 0; }
-    .button { font-size: 2em; width: 260px; min-width: 10ch; max-width: 20ch; padding: 11px; border: 2.75px solid #ff00ff; color: #00ffff; background: transparent; font-family: sans-serif; border-radius: 13px; margin: 10px 0 26px 0; cursor: pointer; display: inline-block; white-space: nowrap; }
+    .kv-row { display: flex; justify-content: space-between; margin: 14px auto; max-width: 720px; font-size: 1.8em; border-bottom: 1px solid #222; padding-bottom: 8px; }
+    .kv-label { color: #aaa; }
+    .kv-val { color: #00ffff; font-weight: bold; }
+    .badge-ok { color: #00ff00; }
+    .badge-err { color: #ff4444; }
     .footer { font-size: 1.2em; color: #888; text-align: center; margin-top: 50px; }
   </style>
 </head>
@@ -77,44 +87,47 @@ void handleLoraPage() {
     <a href="/lora" class="active">LoRa</a>
     <a href="/stats">Stats</a>
   </div>
-  <div id="statusMessage" class="status-message"></div>
-  <h3>Global LoRa Settings</h3>
-  <form id="loraSettingsForm" onsubmit="return false;">
+  <h3>Live Link Diagnostics</h3>
+  <div class="kv-row"><span class="kv-label">Remote Link</span><span class="kv-val" id="linkState">--</span></div>
+  <div class="kv-row"><span class="kv-label">RSSI</span><span class="kv-val" id="rssi">--</span></div>
+  <div class="kv-row"><span class="kv-label">Last Packet Age</span><span class="kv-val" id="lastRxAge">--</span></div>
+  <div class="kv-row"><span class="kv-label">Control Source</span><span class="kv-val" id="ctrlSrc">--</span></div>
+  <div class="kv-row"><span class="kv-label">Active Ride ID</span><span class="kv-val" id="rideId">--</span></div>
+  <div class="kv-row"><span class="kv-label">RX / TX Packets</span><span class="kv-val" id="pktCounts">--</span></div>
+  <div class="kv-row"><span class="kv-label">RX Errors / TX Fails</span><span class="kv-val" id="errCounts">--</span></div>
+
+  <h3>Fixed Fast LoRa Profile</h3>
 )rawliteral";
 
-  // Add LoRa settings form fields
-  html_content += "<div class=\"form-row\"><label>Frequency (MHz):</label><input name=\"loraFrequency\" type=\"text\" value=\"" + String(loraFrequency, 1) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Power (dBm):</label><input name=\"loraPower\" type=\"text\" value=\"" + String(loraPower) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Spreading Factor:</label><input name=\"loraSpreadingFactor\" type=\"text\" value=\"" + String(loraSpreadingFactor) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Coding Rate:</label><input name=\"loraCodingRate\" type=\"text\" value=\"" + String(loraCodingRate) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Bandwidth (kHz):</label><input name=\"loraBandwidth\" type=\"text\" value=\"" + String(loraBandwidth, 1) + "\"></div>";
-  
+  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">Protocol</span><span class=\"kv-val\">Poll-Response v" + String(PROTOCOL_VERSION) + "</span></div>";
+  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">Frequency</span><span class=\"kv-val\">" + String(RadioConfig::FREQUENCY_MHZ, 3) + " MHz</span></div>";
+  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">Spreading Factor</span><span class=\"kv-val\">SF" + String(RadioConfig::SPREADING_FACTOR) + "</span></div>";
+  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">Bandwidth</span><span class=\"kv-val\">" + String(RadioConfig::BANDWIDTH_KHZ, 1) + " kHz</span></div>";
+  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">Coding Rate</span><span class=\"kv-val\">4/" + String(RadioConfig::CODING_RATE) + "</span></div>";
+  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">TX Power</span><span class=\"kv-val\">" + String(RadioConfig::TX_POWER_DBM) + " dBm</span></div>";
+  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">Run Fail-Safe Timeout</span><span class=\"kv-val\">" + String(TimingConfig::REMOTE_RUN_FAILSAFE_MS) + " ms</span></div>";
+
   html_content += R"rawliteral(
-    <button type="button" class="button" onclick="saveLoRaSettings()">Save LoRa</button>
-  </form>
-
   <div class="footer">Mit ❤ vom Silvan</div>
-
   <script>
-    function showStatusMessage(message, isSuccess = true) {
-      const statusElem = document.getElementById('statusMessage');
-      statusElem.style.display = 'block';
-      statusElem.style.backgroundColor = isSuccess ? 'rgba(0, 255, 0, 0.2)' : 'rgba(255, 0, 0, 0.2)';
-      statusElem.style.borderColor = isSuccess ? '#00ff00' : '#ff0000';
-      statusElem.style.color = isSuccess ? '#00ff00' : '#ff0000';
-      statusElem.innerHTML = message;
-      setTimeout(() => { statusElem.style.display = 'none'; }, 5000);
+    function refreshStatus() {
+      fetch('/loraStatus')
+        .then(r => r.json())
+        .then(d => {
+          const link = document.getElementById('linkState');
+          link.textContent = d.connected ? 'CONNECTED' : 'DISCONNECTED';
+          link.className = 'kv-val ' + (d.connected ? 'badge-ok' : 'badge-err');
+          document.getElementById('rssi').textContent = d.rssi === null ? 'NO RSSI' : (d.rssi.toFixed(0) + ' dBm');
+          document.getElementById('lastRxAge').textContent = d.lastRxAgeMs < 0 ? 'Never' : (d.lastRxAgeMs + ' ms');
+          document.getElementById('ctrlSrc').textContent = d.controlSource;
+          document.getElementById('rideId').textContent = d.activeRideId;
+          document.getElementById('pktCounts').textContent = d.rxCount + ' / ' + d.txCount;
+          document.getElementById('errCounts').textContent = d.rxErrors + ' / ' + d.txFailures;
+        })
+        .catch(() => {});
     }
-
-    function saveLoRaSettings() {
-      const form = document.getElementById('loraSettingsForm');
-      const formData = new FormData(form);
-      fetch('/saveLora', { method: 'POST', body: formData })
-      .then(response => response.json())
-      .then(data => { if(data.success) { showStatusMessage('LoRa settings saved successfully'); } else { showStatusMessage(data.error || 'Error saving LoRa settings', false); } })
-      .catch(error => { showStatusMessage('Error saving LoRa settings: ' + error, false); });
-      return false;
-    }
+    refreshStatus();
+    setInterval(refreshStatus, 1000);
   </script>
 </body>
 </html>)rawliteral";
@@ -326,10 +339,7 @@ void handleSetDefault() {
   if (server.hasArg("remoteStopDelayMs")) {
     long val = server.arg("remoteStopDelayMs").toInt();
     remoteStopDelayMs = static_cast<unsigned long>(constrain(val, 0L, 30000L));
-    Serial.printf("  Remote Stop Delay: %lu ms\n", remoteStopDelayMs);
-    
-    // Send the new setting to the remote
-    getGlobalLoRaManager().sendRemoteSettings();
+    Serial.printf("  Remote Stop Delay: %lu ms (synced in next MainStatusPacket)\n", remoteStopDelayMs);
   }
   
   // Explicitly save to the current profile using ProfileManager
@@ -403,95 +413,6 @@ void handleGetMode() {
 
 
 
-void handleSaveLora() {
-  Serial.println("💾 Validating and saving LoRa settings...");
-
-  float newFreq = loraFrequency;
-  int newPower = loraPower;
-  int newSF = loraSpreadingFactor;
-  int newCR = loraCodingRate;
-  float newBW = loraBandwidth;
-
-  if (server.hasArg("loraFrequency")) {
-    newFreq = server.arg("loraFrequency").toFloat();
-    if (!isfinite(newFreq) || newFreq < 863.0f || newFreq > 870.0f) {
-      server.send(400, "application/json", "{\"success\":false,\"error\":\"Frequency must be 863.0 - 870.0 MHz\"}");
-      return;
-    }
-  }
-
-  if (server.hasArg("loraPower")) {
-    newPower = server.arg("loraPower").toInt();
-    if (newPower < 2 || newPower > 22) {
-      server.send(400, "application/json", "{\"success\":false,\"error\":\"Power must be 2 - 22 dBm\"}");
-      return;
-    }
-  }
-
-  if (server.hasArg("loraSpreadingFactor")) {
-    newSF = server.arg("loraSpreadingFactor").toInt();
-    if (newSF < 7 || newSF > 12) {
-      server.send(400, "application/json", "{\"success\":false,\"error\":\"Spreading Factor must be 7 - 12\"}");
-      return;
-    }
-  }
-
-  if (server.hasArg("loraCodingRate")) {
-    newCR = server.arg("loraCodingRate").toInt();
-    if (newCR < 5 || newCR > 8) {
-      server.send(400, "application/json", "{\"success\":false,\"error\":\"Coding Rate must be 5 - 8\"}");
-      return;
-    }
-  }
-
-  if (server.hasArg("loraBandwidth")) {
-    newBW = server.arg("loraBandwidth").toFloat();
-    if (!LoRaTransceiver::isValidBandwidth(newBW)) {
-      server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid SX1262 Bandwidth (use 7.8, 10.4, 15.6, 20.8, 31.25, 41.7, 62.5, 125, 250, or 500 kHz)\"}");
-      return;
-    }
-  }
-
-  // Backup previous working configuration for rollback if local radio restart fails
-  float prevFreq = loraFrequency;
-  int prevPower = loraPower;
-  int prevSF = loraSpreadingFactor;
-  int prevCR = loraCodingRate;
-  float prevBW = loraBandwidth;
-
-  loraFrequency = newFreq;
-  loraPower = newPower;
-  loraSpreadingFactor = newSF;
-  loraCodingRate = newCR;
-  loraBandwidth = newBW;
-
-  // CRITICAL: Send new LoRa settings to the Remote BEFORE switching this radio to the new
-  // frequency/SF/CR/BW, while the Remote is still listening on the old parameters.
-  Serial.println("📡 Sending new LoRa settings to remote on current link...");
-  getGlobalLoRaManager().sendLoRaSettings();
-  vTaskDelay(pdMS_TO_TICKS(50));
-  getGlobalLoRaManager().sendLoRaSettings();
-
-  // Now restart local LoRa with the new settings
-  Serial.println("📡 Restarting local LoRa with new settings...");
-  bool restartSuccess = getGlobalLoRaManager().restart();
-
-  if (restartSuccess) {
-    saveGlobalSettings();
-    server.send(200, "application/json", "{\"success\":true}");
-  } else {
-    // Roll back to previous working radio configuration
-    Serial.println("⚠️ LoRa restart failed — rolling back to previous settings");
-    loraFrequency = prevFreq;
-    loraPower = prevPower;
-    loraSpreadingFactor = prevSF;
-    loraCodingRate = prevCR;
-    loraBandwidth = prevBW;
-    getGlobalLoRaManager().restart();
-    server.send(500, "application/json", "{\"success\":false,\"error\":\"Failed to restart LoRa radio with new settings\"}");
-  }
-}
-
 void handleResetStats() {
   resetStats();
   server.send(200, "text/plain", "OK");
@@ -563,8 +484,8 @@ void setupWebUI() {
   server.on("/save", HTTP_POST, handleSetDefault); // Change from "/set-default" to "/save"
   server.on("/toggleManual", handleToggleManual);
   server.on("/switchProfile", handleSwitchProfile);
-  server.on("/getMode", handleGetMode); // New endpoint
-  server.on("/saveLora", HTTP_POST, handleSaveLora);
+  server.on("/getMode", handleGetMode);
+  server.on("/loraStatus", handleLoraStatus);
   server.on("/lora", handleLoraPage);
   server.begin();
 }

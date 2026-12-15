@@ -1,11 +1,13 @@
 #include <Arduino.h>
 #include <Wire.h>
-#include <FreeRTOS.h>
+#include <esp_task_wdt.h>
 #include "LoRaManager_remote.h"
 #include "Button.h"
 #include "DisplayManager_remote.h"
 #include "StateManager_remote.h"
 #include "Settings_remote.h"
+
+using namespace RiiWynch::Protocol;
 
 // ─────────────────────────────────────────
 //         BASIC FORWARD DECLARATIONS
@@ -13,51 +15,29 @@
 void incPct(int step);
 void decPct(int step);
 uint16_t readBattery();
-void heartbeatTask(void *parameter);
-
-// Button callback wrappers
 void incPctSingle();
 void decPctSingle();
-
-// LoRa callbacks
-void onLoraSettingsReceived();
-void onLoraRemoteSettingsReceived();
-void onLoraStartAccepted();
-void onLoraStopMotor();
-void onLoraModeUpdate(uint8_t idx);
-
-// Start/Stop reliability helpers
-void resetStartAcceptanceWait();
-void requestStopMotor(const char* reason);
-void processStopBurst();
+void onMainStatusReceived(const MainStatusPacket& status, float rssi);
 
 // ─────────────────────────────────────────
 //            CONFIGURATION CONSTANTS
 // ─────────────────────────────────────────
 namespace Config {
-    static const unsigned long MENU_TIMEOUT_MS = 1500;
-    static const unsigned long START_UPDATE_MS = 500;
-    static const unsigned long TRIPLE_TAP_WINDOW = 1500;
-    static const int SMOOTH_UPDATE_MS = 50;
-    static const int SMOOTH_STEP = 5;
-    
-    // Dead man's switch and Start/Stop reliability timings
-    static const unsigned long ARMING_DURATION_MS = 1000;
-    static const uint8_t START_MAX_ATTEMPTS = 4;
-    static const unsigned long START_RETRY_INTERVAL_MS = 250;
-    static const uint8_t STOP_BURST_COUNT = 3;
-    static const unsigned long STOP_BURST_INTERVAL_MS = 60;
-    static const unsigned long KEEPALIVE_INTERVAL_MS = 500;
-    static const unsigned long HEARTBEAT_INTERVAL_MS = 500;
+    static constexpr unsigned long MENU_TIMEOUT_MS          = 1500;
+    static constexpr unsigned long START_UPDATE_MS          = 250;
+    static constexpr unsigned long TRIPLE_TAP_WINDOW        = 1500;
+    static constexpr int           SMOOTH_UPDATE_MS         = 50;
+    static constexpr int           SMOOTH_STEP              = 5;
 
-    // Dual-button gesture timings
-    static const unsigned long DUAL_PRESS_WINDOW_MS = 150;    // Time to wait for 2nd button
-    static const unsigned long DELAY_HOLD_MS      = 600;    // Hold time to toggle delay
+    // Dead man's switch & dual-button gesture timings
+    static constexpr unsigned long ARMING_DURATION_MS       = 1000;
+    static constexpr unsigned long DUAL_PRESS_WINDOW_MS     = 150;
+    static constexpr unsigned long DELAY_HOLD_MS            = 600;
 
     // Low-battery serial watchdog
-    static const unsigned long BAT_WATCHDOG_INTERVAL_MS = 15000;
-    static const uint16_t BATTERY_WARN_MV = 3500;
-    static const uint16_t BATTERY_CRIT_MV = 3300;
+    static constexpr unsigned long BAT_WATCHDOG_INTERVAL_MS = 15000;
+    static constexpr uint16_t      BATTERY_WARN_MV          = 3500;
+    static constexpr uint16_t      BATTERY_CRIT_MV          = 3300;
 }
 
 // ─── Managers and Components ───
@@ -67,9 +47,6 @@ StateManager_remote stateManager;
 Button upButton(7);
 Button downButton(4);
 
-// ─── FreeRTOS Task Handles ───
-TaskHandle_t heartbeatTaskHandle = NULL;
-
 // ─── Pins ───
 #define VEXT     21
 #define VBAT     1  // Battery voltage pin for Heltec V3 is GPIO1 (voltage divider output)
@@ -78,114 +55,93 @@ TaskHandle_t heartbeatTaskHandle = NULL;
 // ─── Application State ───
 unsigned long lastDisplayUpdate = 0;
 unsigned long armingStartTime = 0;
+unsigned long startWaitBeginMs = 0;
 unsigned long noButtonPressStartTime = 0;
-unsigned long lastKeepaliveTime = 0;
-bool stopDelayActive = false; // Flag for delayed stop functionality
+bool stopDelayActive = false;
 
-// Start acceptance tracking
 bool waitingForStartAcceptance = false;
-uint8_t startSendAttempts = 0;
-unsigned long lastStartSendTime = 0;
+uint16_t currentRideId = 0;
 
-// Non-blocking stop burst tracking
-uint8_t stopBurstRemaining = 0;
-unsigned long lastStopBurstTime = 0;
+bool hasSyncedInitialSpeed = false;
+uint8_t lastSeenMainSpeedSeq = 0;
 
-// 🔄 Mode tracking
+// Mode tracking
 static uint8_t currentModeIdx = 0;
 static const char* modeNames[4] = {"SURF", "SKIM", "SMOOTH", "MANUAL"};
 
-// ─── Remote Settings ───
-extern unsigned long remoteStopDelayMs; // Configurable stop delay from Settings_remote
-
-// ─── Dual-button gesture FSM ───
+// Dual-button gesture FSM
 enum class DualPressState { IDLE_WAIT, FIRST_DOWN, BOTH_DOWN };
 static DualPressState dualState = DualPressState::IDLE_WAIT;
-static unsigned long firstButtonTime = 0;   // Timestamp of first detected button
-static unsigned long bothButtonsTime  = 0;   // Timestamp when both buttons are held
-static bool dualActionProcessed = false;    // Prevent multiple toggles per gesture
+static unsigned long firstButtonTime = 0;
+static unsigned long bothButtonsTime = 0;
+static bool dualActionProcessed = false;
 
-// ─────────────────────────────────────────
-//        START / STOP HELPERS
-// ─────────────────────────────────────────
-
-void resetStartAcceptanceWait() {
-    waitingForStartAcceptance = false;
-    startSendAttempts = 0;
-    lastStartSendTime = 0;
-}
-
-void requestStopMotor(const char* reason) {
-    Serial.printf("[Remote] STOP_MOTOR burst requested (%s)\n", reason);
-    loraManager.sendStopMotor();
-    stopBurstRemaining = (Config::STOP_BURST_COUNT > 1) ? (Config::STOP_BURST_COUNT - 1) : 0;
-    lastStopBurstTime = millis();
-}
-
-void processStopBurst() {
-    if (stopBurstRemaining > 0 && (millis() - lastStopBurstTime >= Config::STOP_BURST_INTERVAL_MS)) {
-        loraManager.sendStopMotor();
-        stopBurstRemaining--;
-        lastStopBurstTime = millis();
+static uint16_t nextRideId() {
+    currentRideId++;
+    if (currentRideId == 0) {
+        currentRideId = 1; // Reserve 0 for "no active ride"
     }
+    return currentRideId;
 }
 
-// ─────────────────────────────────────────
-//           LORA CALLBACKS
-// ─────────────────────────────────────────
-
-void onLoraDisplayUpdate(int percentage, float rssi) {
-    Serial.printf("[LORA CB] DSP: %d%%, RSSI: %.0fdBm (state: %d, targetPct: %d, shownPct: %d)\n", 
-                 percentage, rssi, (int)stateManager.getState(), stateManager.getTargetPercentage(), stateManager.getShownPercentage());
-
-    if (stateManager.getState() != StateManager_remote::State::MENU) {
-        stateManager.setTargetPercentage(percentage);
-        Serial.printf("[Remote] Updated display to %d%% from main\n", percentage);
-    } else {
-        Serial.println("[Remote] Ignoring DSP update value - in MENU mode, but ACK sent.");
+static void setupWatchdog() {
+    esp_task_wdt_config_t wdtConfig = {
+        .timeout_ms = 3000,
+        .idle_core_mask = 0,
+        .trigger_panic = true
+    };
+    if (esp_task_wdt_reconfigure(&wdtConfig) != ESP_OK) {
+        esp_task_wdt_init(&wdtConfig);
     }
+    esp_task_wdt_add(NULL);
 }
 
-void onLoraAckForValue(int percentage) {
-    Serial.printf("[Remote] Received ACK from Main for VAL %d%%\n", percentage);
-}
+// ─────────────────────────────────────────
+//           LORA STATUS CALLBACK
+// ─────────────────────────────────────────
 
-void onLoraSettingsReceived() {
-    Serial.println("[Remote] LoRa settings applied and radio restarted successfully");
-}
+void onMainStatusReceived(const MainStatusPacket& status, float rssi) {
+    (void)rssi;
 
-void onLoraRemoteSettingsReceived() {
-    Serial.println("[Remote] Remote settings received and applied from main");
-}
+    // 1. Sync mode & Remote Stop Delay continuously from Main's authoritative status
+    if (status.modeIdx < 4) {
+        currentModeIdx = status.modeIdx;
+    }
+    applyReceivedRemoteSettings(status.stopDelayMs);
 
-void onLoraStartAccepted() {
+    // 2. Sync target speed from Main whenever not editing in MENU or waiting for our own speed commit
+    if (stateManager.getState() != StateManager_remote::State::MENU &&
+        !loraManager.isSpeedUpdatePending()) {
+        if (!hasSyncedInitialSpeed ||
+            status.speedSeq != lastSeenMainSpeedSeq ||
+            status.speedPct != stateManager.getTargetPercentage()) {
+            stateManager.setTargetPercentage(status.speedPct);
+            lastSeenMainSpeedSeq = status.speedSeq;
+            hasSyncedInitialSpeed = true;
+        }
+    }
+
+    // 3. Reconcile ride state with Main Unit
+    const auto engineState = static_cast<MainEngineState>(status.engineState);
+    const bool mainAcceptedOurRide =
+        (currentRideId != 0) &&
+        (status.activeRideId == currentRideId) &&
+        (engineState == MainEngineState::STARTING || engineState == MainEngineState::RUNNING);
+
     if (stateManager.getState() == StateManager_remote::State::ARMING && waitingForStartAcceptance) {
-        Serial.println("ARMING → CRUISING (Start Acceptance received from Main Unit)");
-        resetStartAcceptanceWait();
-        stateManager.switchToCruising();
-        lastKeepaliveTime = millis();
-        noButtonPressStartTime = 0;
-    } else {
-        Serial.println("[Remote] Ignored ACK_START_MOTOR outside start acceptance wait");
-    }
-}
-
-void onLoraStopMotor() {
-    Serial.println("[Remote] STOP_MOTOR received – switching to IDLE");
-    resetStartAcceptanceWait();
-    stopBurstRemaining = 0;
-    stateManager.switchToIdle();
-    stopDelayActive = false; // Reset delay flag when ride ends
-}
-
-// 🔄 MODE_UPDATE callback
-void onLoraModeUpdate(uint8_t idx) {
-    Serial.printf("[Remote] onLoraModeUpdate called with idx=%d\n", idx);
-    if (idx < 4) {
-        currentModeIdx = idx;
-        Serial.printf("[Remote] Mode updated to %s (%d)\n", modeNames[idx], idx);
-    } else {
-        Serial.printf("[Remote] Invalid mode index received: %d\n", idx);
+        if (mainAcceptedOurRide) {
+            Serial.printf("ARMING → CRUISING (ride #%u accepted by Main)\n", currentRideId);
+            waitingForStartAcceptance = false;
+            noButtonPressStartTime = 0;
+            stateManager.switchToCruising();
+        }
+    } else if (stateManager.getState() == StateManager_remote::State::CRUISING) {
+        if (!mainAcceptedOurRide) {
+            Serial.printf("CRUISING → IDLE (Main terminated ride #%u, state=%u)\n",
+                          currentRideId, static_cast<unsigned>(status.engineState));
+            stopDelayActive = false;
+            stateManager.switchToIdle();
+        }
     }
 }
 
@@ -195,8 +151,6 @@ void onLoraModeUpdate(uint8_t idx) {
 
 void handleMenuNavigation(bool isUp) {
     if (stateManager.getState() != StateManager_remote::State::MENU) return;
-
-    // This function handles single presses for menu navigation.
     if (isUp) {
         incPctSingle();
     } else {
@@ -254,22 +208,8 @@ void decPct(int step) {
     }
 }
 
-// Wrapper functions for callbacks
 void incPctSingle() { incPct(1); }
 void decPctSingle() { decPct(1); }
-
-// ─────────────────────────────────────────
-//            HEARTBEAT TASK
-// ─────────────────────────────────────────
-void heartbeatTask(void *parameter) {
-    TickType_t lastWakeTime = xTaskGetTickCount();
-    const TickType_t heartbeatPeriod = pdMS_TO_TICKS(Config::HEARTBEAT_INTERVAL_MS);
-    
-    for (;;) {
-        vTaskDelayUntil(&lastWakeTime, heartbeatPeriod);
-        loraManager.sendHeartbeat();
-    }
-}
 
 // ─────────────────────────────────────────
 //              DISPLAY LOGIC
@@ -296,30 +236,21 @@ void drawForState() {
 }
 
 uint16_t readBattery() {
-    const float VREF = 3.3f;        // Reference voltage for ADC
-    const int MAX = 4095;           // 12-bit ADC resolution
-    // Calibrated divider ratio. Measured display=3.4V but actual=3.6V -> factor ~1.0588
-    const float DIV = 5.189f;       // Calibrated voltage divider ratio
-    const float MIN_VOLTAGE = 2.5f; // Minimum discharge voltage
-    const float MAX_VOLTAGE = 4.2f; // Maximum charge voltage
-    
-    // On Heltec V3 boards the divider is controlled by ADC_CTRL.
-    // Ensure ADC_CTRL is LOW to connect the divider, then sample VBAT (GPIO1).
+    const float VREF = 3.3f;
+    const int MAX = 4095;
+    // Calibrated divider ratio (measured display=3.4V vs actual=3.6V)
+    const float DIV = 5.189f;
+    const float MIN_VOLTAGE = 2.5f;
+    const float MAX_VOLTAGE = 4.2f;
+
     digitalWrite(ADC_CTRL, LOW);
     delayMicroseconds(100);
     int raw = analogRead(VBAT);
 
-    // Calculate actual voltage
     float voltage = (raw * VREF / MAX) * DIV;
+    float percentage = constrain((voltage - MIN_VOLTAGE) / (MAX_VOLTAGE - MIN_VOLTAGE) * 100.0f, 0.0f, 100.0f);
 
-    // Calculate percentage based on voltage range
-    float percentage = (voltage - MIN_VOLTAGE) / (MAX_VOLTAGE - MIN_VOLTAGE) * 100.0f;
-    percentage = constrain(percentage, 0.0f, 100.0f);
-
-    // Debug output to help diagnose wiring/pin issues
     Serial.printf("[BAT] raw=%d, volt=%.3fV, pct=%.1f%%\n", raw, voltage, percentage);
-
-    // Return voltage in millivolts
     return static_cast<uint16_t>(voltage * 1000.0f);
 }
 
@@ -328,22 +259,19 @@ uint16_t readBattery() {
 // ─────────────────────────────────────────
 void setup() {
     Serial.begin(115200);
-    Serial.println("Starting Setup of Remote...");
+    Serial.println("Starting Setup of Remote (Fast LoRa Poll-Response v2)...");
 
-    pinMode(VEXT, OUTPUT); digitalWrite(VEXT, LOW);
+    pinMode(VEXT, OUTPUT);
+    digitalWrite(VEXT, LOW);
     analogReadResolution(12);
     pinMode(ADC_CTRL, OUTPUT);
-    digitalWrite(ADC_CTRL, LOW); // Enable voltage divider by default
-    // Ensure ADC attenuation is set so the ADC can read up to battery voltage
-    // Use ADC_11db (~3.6V - 3.9V range) on ESP32 for LiPo measurement
+    digitalWrite(ADC_CTRL, LOW);
     analogSetPinAttenuation(VBAT, ADC_11db);
 
-    // Initialize button GPIOs after Arduino HAL startup
     upButton.begin();
     downButton.begin();
 
-    // Load global LoRa settings
-    loadGlobalLoRaSettings();
+    loadRemoteSettings();
 
     displayManager.begin();
     drawForState();
@@ -351,25 +279,15 @@ void setup() {
     if (!loraManager.begin()) {
         Serial.println("LoRa Manager init failed!");
     }
-    
-    loraManager.onDisplayUpdate(onLoraDisplayUpdate);
-    loraManager.onAckForValue(onLoraAckForValue);
-    loraManager.onLoRaSettingsReceived(onLoraSettingsReceived);
-    loraManager.onRemoteSettingsReceived(onLoraRemoteSettingsReceived);
-    loraManager.onStartAccepted(onLoraStartAccepted);
-    loraManager.onStopMotor(onLoraStopMotor);
-    loraManager.onModeUpdate(onLoraModeUpdate);
+    loraManager.onStatusReceived(onMainStatusReceived);
 
-    // --- Button Callbacks ---
     upButton.onPress(handleUpButtonPress);
     upButton.onHold(incPctSingle, 75);
-    
+
     downButton.onPress(handleDownButtonPress);
     downButton.onHold(decPctSingle, 75);
-    
-    // Periodic link heartbeat task on Core 0 (4096-byte stack for RadioLib SPI + logging)
-    xTaskCreatePinnedToCore(heartbeatTask, "HeartbeatTask", 4096, NULL, 1, &heartbeatTaskHandle, 0);
-    
+
+    setupWatchdog();
     Serial.println("Setup complete.");
 }
 
@@ -377,18 +295,15 @@ void setup() {
 //                 MAIN LOOP
 // ─────────────────────────────────────────
 void loop() {
-    loraManager.update();
-    loraManager.updateRealTimeRSSI();
-    processStopBurst();
+    esp_task_wdt_reset();
 
     upButton.update();
     downButton.update();
 
-    bool anyButtonPressed = upButton.isPressed() || downButton.isPressed();
+    const bool anyButtonPressed = upButton.isPressed() || downButton.isPressed();
 
     switch (stateManager.getState()) {
         case StateManager_remote::State::IDLE: {
-            /* ───────── Dual-button FSM for reliable delay toggle ───────── */
             switch (dualState) {
                 case DualPressState::IDLE_WAIT:
                     if (anyButtonPressed) {
@@ -403,30 +318,25 @@ void loop() {
                         bothButtonsTime = millis();
                         dualActionProcessed = false;
                     } else if (millis() - firstButtonTime > Config::DUAL_PRESS_WINDOW_MS) {
-                        // Treated as single-button press → enter ARMING
                         dualState = DualPressState::IDLE_WAIT;
-                        stopBurstRemaining = 0;
-                        resetStartAcceptanceWait();
+                        loraManager.cancelStopBurst();
+                        waitingForStartAcceptance = false;
                         stateManager.switchToArming();
                         armingStartTime = millis();
                         Serial.println("IDLE → ARMING (single button confirmed)");
                     } else if (!anyButtonPressed) {
-                        // Tap & release within window – likely triple-press gesture
                         dualState = DualPressState::IDLE_WAIT;
                     }
                     break;
 
                 case DualPressState::BOTH_DOWN:
                     if (!(upButton.isPressed() && downButton.isPressed())) {
-                        // One or both buttons released → reset FSM
                         dualState = DualPressState::IDLE_WAIT;
-                    } else {
-                        if (!dualActionProcessed && millis() - bothButtonsTime >= Config::DELAY_HOLD_MS) {
-                            stopDelayActive = !stopDelayActive;
-                            dualActionProcessed = true;
-                            if (stopDelayActive) Serial.println("[Remote] Delay activated for next ride");
-                            else Serial.println("[Remote] Delay deactivated");
-                        }
+                    } else if (!dualActionProcessed && millis() - bothButtonsTime >= Config::DELAY_HOLD_MS) {
+                        stopDelayActive = !stopDelayActive;
+                        dualActionProcessed = true;
+                        Serial.println(stopDelayActive ? "[Remote] Delay activated for next ride"
+                                                       : "[Remote] Delay deactivated");
                     }
                     break;
             }
@@ -436,28 +346,25 @@ void loop() {
         case StateManager_remote::State::ARMING: {
             if (!anyButtonPressed) {
                 if (waitingForStartAcceptance) {
-                    requestStopMotor("arming released while waiting for start acceptance");
+                    loraManager.triggerStopBurst();
                 }
-                resetStartAcceptanceWait();
+                waitingForStartAcceptance = false;
                 stateManager.switchToIdle();
-                Serial.println("ARMING → IDLE");
+                Serial.println("ARMING → IDLE (released)");
                 break;
             }
-            
-            if (millis() - armingStartTime >= Config::ARMING_DURATION_MS) {
-                waitingForStartAcceptance = true;
 
-                if (startSendAttempts < Config::START_MAX_ATTEMPTS &&
-                    (startSendAttempts == 0 || millis() - lastStartSendTime >= Config::START_RETRY_INTERVAL_MS)) {
-                    startSendAttempts++;
-                    lastStartSendTime = millis();
-                    Serial.printf("ARMING: START_MOTOR attempt %u/%u\n", startSendAttempts, Config::START_MAX_ATTEMPTS);
-                    loraManager.sendStartMotor();
-                } else if (startSendAttempts >= Config::START_MAX_ATTEMPTS &&
-                           millis() - lastStartSendTime >= Config::START_RETRY_INTERVAL_MS) {
-                    Serial.println("ARMING → IDLE (START FAILED: no acceptance from Main Unit)");
-                    requestStopMotor("start acceptance timeout");
-                    resetStartAcceptanceWait();
+            if (millis() - armingStartTime >= Config::ARMING_DURATION_MS) {
+                if (!waitingForStartAcceptance) {
+                    nextRideId();
+                    waitingForStartAcceptance = true;
+                    startWaitBeginMs = millis();
+                    loraManager.requestImmediatePoll();
+                    Serial.printf("ARMING: requesting Start Acceptance for ride #%u\n", currentRideId);
+                } else if (millis() - startWaitBeginMs >= TimingConfig::START_ACCEPT_TIMEOUT_MS) {
+                    Serial.printf("ARMING → IDLE (ride #%u timed out without Main acceptance)\n", currentRideId);
+                    waitingForStartAcceptance = false;
+                    loraManager.triggerStopBurst();
                     stateManager.switchToIdle();
                 }
             }
@@ -465,33 +372,29 @@ void loop() {
         }
 
         case StateManager_remote::State::CRUISING: {
-            // Ride Supervision stays active while buttons are held OR during Remote Stop Delay
-            bool rideSupervisionActive = anyButtonPressed || stopDelayActive;
-            if (rideSupervisionActive && millis() - lastKeepaliveTime >= Config::KEEPALIVE_INTERVAL_MS) {
-                loraManager.sendKeepalive();
-                lastKeepaliveTime = millis();
-                Serial.println("KEEPALIVE sent");
+            if (!loraManager.isLinkAlive()) {
+                Serial.println("CRUISING → IDLE (lost Main link)");
+                stopDelayActive = false;
+                stateManager.switchToIdle();
+                break;
             }
 
             if (anyButtonPressed) {
-                noButtonPressStartTime = 0; // Reset timer because a button is pressed
-            } else { // No buttons are pressed
+                noButtonPressStartTime = 0;
+            } else {
                 if (stopDelayActive) {
-                    // Use delay logic when delay is active
                     if (noButtonPressStartTime == 0) {
-                        // Start the timer
                         noButtonPressStartTime = millis();
-                        Serial.println("No button press timer started (with delay)...");
+                        Serial.println("CRUISING: Remote Stop Delay timer started");
                     } else if (millis() - noButtonPressStartTime >= remoteStopDelayMs) {
-                        Serial.println("CRUISING → IDLE (STOP_MOTOR burst after delay)");
-                        requestStopMotor("remote stop delay elapsed");
+                        Serial.println("CRUISING → IDLE (Remote Stop Delay elapsed)");
+                        stopDelayActive = false;
+                        loraManager.triggerStopBurst();
                         stateManager.switchToIdle();
-                        stopDelayActive = false; // Reset delay flag when ride ends
                     }
                 } else {
-                    // Immediate stop when delay is not active
-                    Serial.println("CRUISING → IDLE (STOP_MOTOR burst immediately)");
-                    requestStopMotor("buttons released without delay");
+                    Serial.println("CRUISING → IDLE (buttons released)");
+                    loraManager.triggerStopBurst();
                     stateManager.switchToIdle();
                 }
             }
@@ -499,20 +402,29 @@ void loop() {
         }
 
         case StateManager_remote::State::MENU: {
-            // In menu, button actions are handled by callbacks
             if (anyButtonPressed) {
                 stateManager.resetMenuActivityTimer();
             }
-            
+
             if (stateManager.isMenuTimedOut(Config::MENU_TIMEOUT_MS)) {
-                Serial.printf("[Remote] Menu timeout - sending VAL message with %d%% to main\n", stateManager.getTargetPercentage());
-                loraManager.sendValue(stateManager.getTargetPercentage());
-                stateManager.switchToIdle(); // Return to IDLE
-                break;
+                int targetPct = stateManager.getTargetPercentage();
+                Serial.printf("[Remote] Menu timeout — committing speed %d%% to Main\n", targetPct);
+                loraManager.queueSpeedChange(static_cast<uint8_t>(targetPct));
+                stateManager.switchToIdle();
             }
             break;
         }
     }
+
+    // Single-threaded Poll-Response tick:
+    // desiredRun is level-triggered true while waiting for start acceptance or cruising
+    const auto st = stateManager.getState();
+    const bool desiredRun = (st == StateManager_remote::State::CRUISING) ||
+                            (st == StateManager_remote::State::ARMING && waitingForStartAcceptance);
+    const bool fastPollMode = (st == StateManager_remote::State::CRUISING) ||
+                              (st == StateManager_remote::State::ARMING);
+
+    loraManager.update(desiredRun, currentRideId, stopDelayActive, fastPollMode);
 
     stateManager.updateShownPercentage(Config::SMOOTH_STEP, Config::SMOOTH_UPDATE_MS);
 
@@ -535,5 +447,5 @@ void loop() {
         lastDisplayUpdate = millis();
     }
 
-    delay(5);
+    delay(2);
 }

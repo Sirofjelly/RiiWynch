@@ -1,7 +1,6 @@
 #include "StateManager.h"
 #include <Arduino.h>
 #include "Settings.h"
-#include "LoRaManager.h"
 
 void StateManager::setState(State newState) {
     if (currentState != newState) {
@@ -11,11 +10,6 @@ void StateManager::setState(State newState) {
         if (previousState == State::RUNNING) {
             flushStats();
         }
-        if (newState == State::STOPPED) {
-            // Notify remote that the motor has stopped while keeping the last set percentage
-            extern LoRaManager& getGlobalLoRaManager();
-            getGlobalLoRaManager().sendStopMotor();
-        }
     }
 }
 
@@ -24,7 +18,7 @@ StateManager::State StateManager::getState() const {
 }
 
 void StateManager::update() {
-    // Handle timeout for remote stops
+    // Handle timeout for remote/failsafe stops
     if (currentState == State::STOPPED && hasTimeout) {
         if (millis() - stateEnterTime >= timeoutDuration) {
             setState(State::IDLE);
@@ -32,7 +26,7 @@ void StateManager::update() {
         }
     }
     
-    if (currentState == State::RUNNING) {
+    if (currentState == StateManager::State::RUNNING) {
         if (millis() - lastRuntimeUpdateTime >= 1000) {
             addRuntime(1);
             lastRuntimeUpdateTime = millis();
@@ -48,8 +42,15 @@ int StateManager::getDisplayedPercentage() const {
     return displayedPercentage;
 }
 
+uint8_t StateManager::getSpeedSeq() const {
+    return speedSeq;
+}
+
 void StateManager::setTargetPercentage(int percentage) {
     int safePercentage = constrain(percentage, 0, 100);
+    if (safePercentage != targetPercentage) {
+        speedSeq++;
+    }
     targetPercentage = safePercentage;
     displayedPercentage = safePercentage;
     displayUpdateRequested = true;
@@ -58,6 +59,9 @@ void StateManager::setTargetPercentage(int percentage) {
 
 void StateManager::setDirectPercentage(int percentage) {
     int safePercentage = constrain(percentage, 0, 100);
+    if (safePercentage != targetPercentage) {
+        speedSeq++;
+    }
     targetPercentage = safePercentage;
     displayedPercentage = safePercentage;
     displayUpdateRequested = true;
@@ -66,8 +70,9 @@ void StateManager::setDirectPercentage(int percentage) {
 
 void StateManager::increase() {
   if (targetPercentage < 100) {
-    targetPercentage += 1;  // Changed from 5 to 1 to match remote behavior
+    targetPercentage += 1;
     displayedPercentage = targetPercentage;
+    speedSeq++;
     displayUpdateRequested = true;
     lastUpdateTime = millis();
   }
@@ -75,8 +80,9 @@ void StateManager::increase() {
 
 void StateManager::decrease() {
   if (targetPercentage > 0) {
-    targetPercentage = max(0, targetPercentage - 1);  // Changed from 5 to 1 to match remote behavior
+    targetPercentage = max(0, targetPercentage - 1);
     displayedPercentage = targetPercentage;
+    speedSeq++;
     displayUpdateRequested = true;
     lastUpdateTime = millis();
   }

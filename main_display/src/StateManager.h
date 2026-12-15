@@ -1,4 +1,5 @@
 #pragma once
+#include <stdint.h>
 
 class StateManager {
 public:
@@ -22,6 +23,7 @@ public:
     void updateDisplayStep();
     int getTargetPercentage() const;
     int getDisplayedPercentage() const;
+    uint8_t getSpeedSeq() const;
     void setTargetPercentage(int percentage);
     void setDirectPercentage(int percentage); // Set both target and displayed immediately
     void update(); // Add an update method for state transitions
@@ -35,6 +37,7 @@ private:
 
     int targetPercentage = 0;
     int displayedPercentage = 0;
+    uint8_t speedSeq = 0;
     unsigned long lastUpdateTime = 0;
     const unsigned long updateInterval = 10;
     bool displayUpdateRequested = false; // Flag to trigger display updates

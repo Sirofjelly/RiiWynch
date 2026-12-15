@@ -37,13 +37,6 @@ const int totalProfiles = 4; // Updated to 4 profiles
 // Ensure `currentProfile` is defined only here
 int currentProfile = 0;
 
-// Global LoRa Settings (not profile-specific) - default values
-float loraFrequency = 868.0;      // MHz (EU band)
-int loraPower = 14;               // dBm (safe default)
-int loraSpreadingFactor = 8;      // good range/speed balance
-int loraCodingRate = 5;           // error correction
-float loraBandwidth = 125.0;      // kHz (standard)
-
 // Remote-specific settings - default values
 unsigned long remoteStopDelayMs = 1000; // 1 second default delay
 
@@ -174,83 +167,45 @@ void saveSettingsForProfile(int profileIndex) {
     }
 }
 
-// Global Settings Functions (LoRa settings that apply to all profiles)
+// Global Settings Functions (non-profile settings)
 void loadGlobalSettings() {
-    Serial.println("📡 Loading global LoRa settings from preferences...");
+    Serial.println("📡 Loading global settings from preferences...");
     
-    // Begin preferences with "riiwynch" namespace, read-write mode
     if (!preferences.begin("riiwynch", false)) {
         Serial.println("⚠️ Failed to initialize Preferences for global settings");
         return;
     }
     
-    // Check if global settings exist
     bool globalExists = preferences.getBool("global_init", false);
 
     if (!globalExists) {
         Serial.println("⚠️ Global settings not initialized — initializing with defaults.");
-        
-        // Close this session before saveGlobalSettings() opens its own session
         preferences.end();
         saveGlobalSettings();
         return;
     }
 
-    // Cache old values for comparison
-    float oldFreq = loraFrequency;
-    int oldPower = loraPower;
-    
-    // Load global settings
-    loraFrequency = preferences.getFloat("global_freq", 868.0);
-    loraPower = preferences.getInt("global_power", 14);
-    loraSpreadingFactor = preferences.getInt("global_sf", 8);
-    loraCodingRate = preferences.getInt("global_cr", 5);
-    loraBandwidth = preferences.getFloat("global_bw", 125.0);
-    
-    // Load remote-specific settings
-    remoteStopDelayMs = preferences.getULong("stop_delay_ms", 1000);
-    
-    Serial.printf("✅ Loaded global LoRa settings from preferences\n");
-    Serial.printf("  Frequency: %.1f MHz (was %.1f)\n", loraFrequency, oldFreq);
-    Serial.printf("  Power: %d dBm (was %d)\n", loraPower, oldPower);
-    Serial.printf("  SF: %d, CR: %d, BW: %.1f kHz\n", loraSpreadingFactor, loraCodingRate, loraBandwidth);
-    Serial.printf("  Remote Stop Delay: %lu ms\n", remoteStopDelayMs);
-    
-    // Close preferences
+    remoteStopDelayMs = constrain(preferences.getULong("stop_delay_ms", 1000), 0UL, 30000UL);
+    Serial.printf("✅ Loaded global settings: Remote Stop Delay = %lu ms\n", remoteStopDelayMs);
     preferences.end();
 }
 
 void saveGlobalSettings() {
-    Serial.println("💾 Saving global LoRa settings...");
-    Serial.printf("  Frequency: %.1f MHz\n", loraFrequency);
-    Serial.printf("  Power: %d dBm\n", loraPower);
-    Serial.printf("  SF: %d, CR: %d, BW: %.1f kHz\n", loraSpreadingFactor, loraCodingRate, loraBandwidth);
+    Serial.printf("💾 Saving global settings (Remote Stop Delay = %lu ms)...\n", remoteStopDelayMs);
     
-    // Begin preferences with "riiwynch" namespace, read-write mode
     if (!preferences.begin("riiwynch", false)) {
         Serial.println("⚠️ Failed to initialize Preferences for global settings");
         return;
     }
     
-    // Mark global settings as initialized
     bool ok = preferences.putBool("global_init", true) > 0;
-
-    // Save all global settings and check each byte-count return value as a boolean
-    ok = ok && (preferences.putFloat("global_freq", loraFrequency) > 0);
-    ok = ok && (preferences.putInt("global_power", loraPower) > 0);
-    ok = ok && (preferences.putInt("global_sf", loraSpreadingFactor) > 0);
-    ok = ok && (preferences.putInt("global_cr", loraCodingRate) > 0);
-    ok = ok && (preferences.putFloat("global_bw", loraBandwidth) > 0);
-    
-    // Save remote-specific settings
     ok = ok && (preferences.putULong("stop_delay_ms", remoteStopDelayMs) > 0);
-
     preferences.end();
 
     if (ok) {
         Serial.println("✅ Global settings successfully saved to preferences");
     } else {
-        Serial.println("⚠️ Failed to save one or more global settings to preferences.");
+        Serial.println("⚠️ Failed to save global settings to preferences.");
     }
 }
 
