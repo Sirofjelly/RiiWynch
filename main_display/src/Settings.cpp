@@ -333,6 +333,9 @@ bool saveWifiPassword(const String& password) {
     }
     bool ok = preferences.putString("wifi_pass", password) > 0;
     preferences.end();
+    if (ok) {
+        defaultWifiPassword = (password == DEFAULT_WIFI_PASSWORD);
+    }
     return ok;
 }
 

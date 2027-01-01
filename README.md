@@ -124,7 +124,7 @@ Times are entered in seconds. Changed fields are highlighted until you press *Sa
 
 **Your own profiles:** choose the profile you want to copy in the *Profiles* tab, enter a name under *New profile* and press *Add*. You can add up to 6, with names of up to 8 characters. The four built-in ones cannot be deleted.
 
-The web interface does not respond while the engine is running.
+During a ride the web interface shows the live values, but refuses changes. It runs on its own processor core, so a slow phone cannot delay a stop.
 
 **Forgotten password:** hold Up + Down on the Main Unit while switching it on and keep holding for 3 seconds, until it shows `WIFI RST`. The default password is then valid again.
 

@@ -148,7 +148,7 @@ footer { text-align:center; color:var(--dim); font-size:14px; padding:8px; }
     <p class="note">Forgotten? Hold Up + Down on the main unit while switching it on, for 3 seconds. The default password is then valid again.</p>
   </div>
 </section>
-<footer>Mit &#10084; vom Silvan</footer>
+<footer>Mit &#10084; vom Silvan und Fabio</footer>
 </main>
 <div id="bar"><div><span id="barText"></span><button class="btn" id="undo">Undo</button><button class="btn" id="save">Save</button></div></div>
 
@@ -160,7 +160,7 @@ const LIMITS = {
   starterRelayTime: [100, 10000, 's'], stopCooldownDuration: [500, 30000, 's'], remoteStopDelayMs: [0, 30000, 's']
 };
 const $ = id => document.getElementById(id);
-let settings = null, tab = 'home', fails = 0, msgTimer = 0;
+let settings = null, tab = 'home', running = false, fails = 0, msgTimer = 0;
 
 const fields = name => [...$(name).querySelectorAll('input[name]')];
 const show = (name, ms) => LIMITS[name][2] ? String(ms / 1000) : String(ms);
@@ -202,6 +202,7 @@ function update() {
     const [idle, max] = ['gasIdleAngle', 'gasMaxAngle'].map(n => inputs.find(i => i.name === n));
     if (read(max) < read(idle)) problem = 'Gas maximum must not be below gas idle';
   }
+  if (running) problem = 'Engine running, no changes possible';
   $('bar').className = inputs.length ? 'on' : '';
   $('barText').textContent = problem || (changed.length ? changed.length + (changed.length > 1 ? ' unsaved changes' : ' unsaved change') : 'All saved');
   $('barText').className = problem ? 'bad' : changed.length ? 'warn' : 'dim';
@@ -266,6 +267,11 @@ function drawCurve() {
 const volts = mv => (mv / 1000).toFixed(2) + ' V';
 function setText(id, text, className) { $(id).textContent = text; $(id).className = className || ''; }
 function showLive(d) {
+  if (running !== (d.state === 'RUN')) { // A ride has started or ended
+    running = !running;
+    update();
+    loadStats();
+  }
   const info = { READY: ['ok', 'A start will be accepted'], STOP: ['bad', 'Stop is pressed or the engine is being stopped'],
                  WAIT: ['warn', 'Cooldown, no start possible yet'], RUN: ['ok', 'The engine is running'] }[d.state];
   setText('state', d.state, 'big ' + info[0]);
@@ -286,7 +292,6 @@ function showLive(d) {
 async function poll() {
   try {
     const d = await request('/api/live');
-    if (fails > 1) loadStats(); // Probably back from a ride
     fails = 0;
     showLive(d);
     if (!settings) fill(await request('/api/settings'));
@@ -296,7 +301,7 @@ async function poll() {
     if (++fails === 2) {
       setText('pill', 'NO ANSWER', 'pill');
       setText('state', '...', 'big dim');
-      $('stateText').textContent = 'No answer. This is normal while the engine is running.';
+      $('stateText').textContent = 'No answer. Check the Wi-Fi connection.';
     }
   }
   setTimeout(poll, 1000);

@@ -1,3 +1,4 @@
+#include <atomic>
 #include <WiFi.h>
 #include <WebServer.h>
 #include "WebUI.h"
@@ -12,9 +13,19 @@
 
 const char* ssid = "RiiWynch";
 
+// The web server runs in its own task on the other core, so that a slow or lost phone can never
+// delay a stop. The task only talks to the phone. Everything that reads or changes data is a
+// handler that loop() runs in between, while the task waits for the result.
+using Handler = void (*)();
+static std::atomic<Handler> pendingHandler{nullptr};
+static bool pendingIsChange = false;
+static SemaphoreHandle_t handlerDone = nullptr;
+static int replyCode = 200;
+static String replyBody;
+
 // Set after a password change; the access point restarts once the reply has been sent
+static String newWifiPassword;
 static bool wifiRestartPending = false;
-static unsigned long wifiRestartRequestedMs = 0;
 
 WebServer server(80);
 
@@ -25,12 +36,17 @@ static const char* jsonBool(bool value) {
   return value ? "true" : "false";
 }
 
+static void reply(int code, const String& json) {
+  replyCode = code;
+  replyBody = json;
+}
+
 // error must not contain characters that need escaping in JSON
 static void sendResult(const char* error, int errorCode = 400) {
   if (error == nullptr) {
-    server.send(200, "application/json", "{\"success\":true}");
+    reply(200, "{\"success\":true}");
   } else {
-    server.send(errorCode, "application/json", String("{\"success\":false,\"error\":\"") + error + "\"}");
+    reply(errorCode, String("{\"success\":false,\"error\":\"") + error + "\"}");
   }
 }
 
@@ -59,7 +75,7 @@ static void handleLive() {
   json += ",\"rx\":" + String(lora.getRxCount()) + ",\"tx\":" + String(lora.getTxCount());
   json += ",\"rxErrors\":" + String(lora.getRxErrorCount()) + ",\"txFailures\":" + String(lora.getTxFailureCount());
   json += ",\"defaultPassword\":" + String(jsonBool(usesDefaultWifiPassword())) + "}";
-  server.send(200, "application/json", json);
+  reply(200, json);
 }
 
 static void sendSettings() {
@@ -97,7 +113,7 @@ static void sendSettings() {
   json += ",[\"Power\",\"" + String(RadioConfig::TX_POWER_DBM) + " dBm\"]";
   json += ",[\"Stop after signal loss\",\"" + String(TimingConfig::REMOTE_RUN_FAILSAFE_MS / 1000.0f, 1) + " s\"]";
   json += ",[\"Protocol version\",\"" + String(PROTOCOL_VERSION) + "\"]]}";
-  server.send(200, "application/json", json);
+  reply(200, json);
 }
 
 static void handleStats() {
@@ -108,15 +124,16 @@ static void handleStats() {
       break;
     }
     const RideEnd end = static_cast<RideEnd>(ride->end);
+    const bool active = isRideActive(*ride);
     json += String(i ? "," : "") + "{\"number\":" + String(ride->number) + ",\"mode\":\"" + ride->mode + "\"";
-    // The length is unknown if the Main Unit restarted during the ride
+    // The length is unknown during the ride and if the Main Unit restarted
     json += ",\"seconds\":" + (end == RideEnd::MAIN_RESTARTED ? String("null") : String(ride->durationSeconds));
-    json += ",\"remote\":" + String(jsonBool(ride->remote)) + ",\"end\":\"" + getRideEndText(*ride) + "\"";
-    json += ",\"normal\":" + String(jsonBool(end == RideEnd::RELEASED || end == RideEnd::STOP_BUTTON));
+    json += ",\"remote\":" + String(jsonBool(ride->remote)) + ",\"end\":\"" + (active ? "Riding now" : getRideEndText(*ride)) + "\"";
+    json += ",\"normal\":" + String(jsonBool(active || end == RideEnd::RELEASED || end == RideEnd::STOP_BUTTON));
     json += ",\"rssi\":" + String(ride->weakestRssi) + ",\"batteryMv\":" + String(ride->remoteBatteryMv) + "}";
   }
   json += "]}";
-  server.send(200, "application/json", json);
+  reply(200, json);
 }
 
 // ─────────────────────────────────────────
@@ -218,8 +235,8 @@ static void handleWifiPassword() {
   }
   Serial.println("[WebUI] Wi-Fi password changed");
   sendResult(nullptr);
+  newWifiPassword = newPassword;
   wifiRestartPending = true;
-  wifiRestartRequestedMs = millis();
 }
 
 // ─────────────────────────────────────────
@@ -229,37 +246,82 @@ static void handlePage() {
   server.send_P(200, "text/html", WEB_PAGE);
 }
 
-static void startAccessPoint() {
-  if (!WiFi.softAP(ssid, loadWifiPassword().c_str())) {
+static void startAccessPoint(const String& password) {
+  if (!WiFi.softAP(ssid, password.c_str())) {
     Serial.println("[WebUI] Failed to start the Wi-Fi access point");
   }
 }
 
+// Called in the web task: lets loop() run the handler and sends its reply
+static void runInLoop(Handler handler, bool isChange) {
+  pendingIsChange = isChange;
+  pendingHandler = handler;
+  xSemaphoreTake(handlerDone, portMAX_DELAY);
+  server.send(replyCode, "application/json", replyBody);
+}
+
+template <Handler handler>
+static void onRead() {
+  runInLoop(handler, false);
+}
+
+template <Handler handler>
+static void onChange() {
+  runInLoop(handler, true);
+}
+
+static void webTask(void*) {
+  for (;;) {
+    server.handleClient();
+
+    if (wifiRestartPending) {
+      wifiRestartPending = false;
+      delay(1000); // Time for the reply to arrive
+      WiFi.softAPdisconnect(false); // Also disconnects devices that used the old password
+      startAccessPoint(newWifiPassword);
+      Serial.println("[WebUI] Access point restarted");
+    }
+    delay(2);
+  }
+}
+
 void setupWebUI() {
-  startAccessPoint();
+  startAccessPoint(loadWifiPassword());
   server.on("/", HTTP_GET, handlePage);
   server.on("/lora", HTTP_GET, handlePage);  // Old addresses, in case they are bookmarked
   server.on("/stats", HTTP_GET, handlePage);
-  server.on("/api/live", HTTP_GET, handleLive);
-  server.on("/api/settings", HTTP_GET, sendSettings);
-  server.on("/api/stats", HTTP_GET, handleStats);
-  server.on("/api/save", HTTP_POST, handleSave);
-  server.on("/profile/select", HTTP_POST, handleSelectProfile);
-  server.on("/profile/add", HTTP_POST, handleAddProfile);
-  server.on("/profile/delete", HTTP_POST, handleDeleteProfile);
-  server.on("/pair", HTTP_POST, handlePair);
-  server.on("/resetStats", HTTP_POST, handleResetStats);
-  server.on("/wifiPassword", HTTP_POST, handleWifiPassword);
+  server.on("/api/live", HTTP_GET, onRead<handleLive>);
+  server.on("/api/settings", HTTP_GET, onRead<sendSettings>);
+  server.on("/api/stats", HTTP_GET, onRead<handleStats>);
+  server.on("/api/save", HTTP_POST, onChange<handleSave>);
+  server.on("/profile/select", HTTP_POST, onChange<handleSelectProfile>);
+  server.on("/profile/add", HTTP_POST, onChange<handleAddProfile>);
+  server.on("/profile/delete", HTTP_POST, onChange<handleDeleteProfile>);
+  server.on("/pair", HTTP_POST, onChange<handlePair>);
+  server.on("/resetStats", HTTP_POST, onChange<handleResetStats>);
+  server.on("/wifiPassword", HTTP_POST, onChange<handleWifiPassword>);
   server.begin();
+
+  // Core 0, because loop() runs on core 1. Lowest priority, because the web server waits for a
+  // stalled phone without a pause: with a higher one the watchdog would restart the Main Unit.
+  handlerDone = xSemaphoreCreateBinary();
+  if (handlerDone == nullptr ||
+      xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, tskIDLE_PRIORITY, nullptr, 0) != pdPASS) {
+    Serial.println("[WebUI] Failed to start the web task");
+  }
 }
 
-void handleWebUI() {
-  server.handleClient();
-
-  if (wifiRestartPending && millis() - wifiRestartRequestedMs >= 1000) {
-    wifiRestartPending = false;
-    WiFi.softAPdisconnect(false); // Also disconnects devices that used the old password
-    startAccessPoint();
-    Serial.println("[WebUI] Access point restarted");
+void handleWebUI(bool engineRunning) {
+  const Handler handler = pendingHandler;
+  if (handler == nullptr) {
+    return;
   }
+  // Changes would write to flash, which takes too long during a ride
+  if (pendingIsChange && engineRunning) {
+    sendResult("Not possible while the engine is running", 409);
+  } else {
+    handler();
+  }
+  pendingHandler = nullptr;
+  xSemaphoreGive(handlerDone);
 }

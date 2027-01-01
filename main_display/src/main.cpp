@@ -189,10 +189,8 @@ void loop() {
 
   saveRideLogIfNeeded();
 
-  // 5. Pause WebUI HTTP handling during active pulls so WiFi/NVS never adds control latency
-  if (state.getState() != StateManager::State::RUNNING) {
-    handleWebUI();
-  }
+  // 5. Answer the web interface. During a ride it can only read, see WebUI.cpp
+  handleWebUI(state.getState() == StateManager::State::RUNNING);
 
   // 6. Mode switching & OLED refresh
   profileManager.update();

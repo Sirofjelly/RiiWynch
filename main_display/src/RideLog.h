@@ -38,3 +38,4 @@ void saveRideLogIfNeeded();
 // index 0 = latest ride. Returns nullptr when there are no more rides.
 const RideRecord* getRide(int index);
 const char* getRideEndText(const RideRecord& ride);
+bool isRideActive(const RideRecord& ride);

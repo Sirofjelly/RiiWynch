@@ -107,6 +107,10 @@ const RideRecord* getRide(int index) {
     return ride.number == number ? &ride : nullptr;
 }
 
+bool isRideActive(const RideRecord& ride) {
+    return &ride == activeRide;
+}
+
 const char* getRideEndText(const RideRecord& ride) {
     switch (static_cast<RideEnd>(ride.end)) {
         case RideEnd::RELEASED:         return "Released";
