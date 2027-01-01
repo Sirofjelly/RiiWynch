@@ -11,6 +11,7 @@ public:
 
     void setState(State newState);
     State getState() const;
+    unsigned long getStateEnterTime() const;
     void start();
     void stop();
     void stopWithTimeout(unsigned long timeoutMs = 5000);

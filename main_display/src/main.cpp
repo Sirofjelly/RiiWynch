@@ -142,7 +142,7 @@ void loop() {
   const bool isStopped = (state.getState() == StateManager::State::STOPPED);
 
   // Stop button always drives the stop relay, even when no ride is running
-  updateRelays(isStopped || localStopPressed);
+  updateRelays(isStopped, state.getStateEnterTime(), localStopPressed);
   updateServos(chokePressed, brakePressed);
 
   const bool disconnectedLocalOverrideActive = !loraManager.isRemoteConnected() &&
