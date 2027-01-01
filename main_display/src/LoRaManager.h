@@ -24,11 +24,20 @@ public:
     void onLocalStart();
     void onLocalStop();
 
+    // Pairing: opens a window in which a pairing Remote gets a new pair ID. The old pairing
+    // stays valid until the new Remote has confirmed.
+    void startPairing();
+    bool isPaired() const { return _pairId != RiiWynch::Protocol::NO_PAIR_ID; }
+    bool isPairingOpen() const { return _pairingOpen; }
+
     bool isRemoteConnected() const;
     bool isRemoteRideActive() const;
     ControlSource getControlSource() const { return _controlSource; }
     const char* getControlSourceName() const;
     uint16_t getActiveRideId() const { return _activeRideId; }
+
+    // Battery voltage reported by the Remote, 0 while there is no link
+    uint16_t getRemoteBatteryMv() const { return isRemoteConnected() ? _remoteBatteryMv : 0; }
 
     float getCurrentRSSI() const { return _transceiver.getCurrentRSSI(); }
     unsigned long getLastRxAgeMs() const { return _transceiver.getLastRxAgeMs(); }
@@ -38,6 +47,8 @@ public:
     uint32_t getRxErrorCount() const { return _transceiver.getRxErrorCount(); }
 
 private:
+    void handlePairRequest(const RiiWynch::Protocol::PairPacket& request);
+    void confirmPairing();
     void handleRemotePoll(const RiiWynch::Protocol::RemotePollPacket& poll,
                           bool localStopHeld,
                           bool cooldownActive,
@@ -58,6 +69,13 @@ private:
     uint16_t _lastRemoteSessionId = 0;
     uint8_t _lastAppliedRemoteSpeedSeq = 0;
 
+    uint16_t _pairId = RiiWynch::Protocol::NO_PAIR_ID;
+    uint16_t _pendingPairId = RiiWynch::Protocol::NO_PAIR_ID; // Sent to a Remote, not confirmed yet
+    uint16_t _pendingToken = 0;
+    bool _pairingOpen = false;
+    unsigned long _pairingEndsMs = 0;
+
+    uint16_t _remoteBatteryMv = 0;
     bool _hasSeenRemote = false;
     unsigned long _lastRemotePollMs = 0;
     unsigned long _lastRemoteRunPacketMs = 0;

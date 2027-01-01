@@ -1,0 +1,35 @@
+name: Build firmware
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        environment:
+          - main_display
+          - remote_display
+          - main_display_production
+          - remote_display_production
+    name: ${{ matrix.environment }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: platformio-${{ matrix.environment }}-${{ hashFiles('platformio.ini') }}
+      - run: pip install platformio==6.1.19
+      - run: pio run -e ${{ matrix.environment }}

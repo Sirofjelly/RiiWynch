@@ -1,235 +1,169 @@
-# RiiWynch - Advanced Surfboard Engine Control System
+# RiiWynch
 
-A sophisticated wireless engine management system for motorized surfboards and watercraft, featuring dual ESP32 devices with LoRa communication, multiple riding modes, and comprehensive safety features.
+Wireless control for an engine-driven wakeboard winch, built from two ESP32 boards that talk over LoRa:
 
-## 🌊 System Overview
+- **Main Unit**: sits on the winch and controls throttle, choke, brake, starter and engine stop.
+- **Remote**: handheld, used by the rider to start, stop and set the speed.
 
-RiiWynch consists of two main components that work together to provide safe and intuitive control of your motorized surfboard:
+> ⚠️ This project controls a combustion engine that pulls a person. Test every change without an engine first. You are responsible for safe wiring, testing and use.
 
-- **Main Display Unit**: Engine-mounted ESP32 controller that manages throttle, starter, safety systems, and provides a web interface
-- **Remote Control**: Waterproof handheld ESP32 device for wireless throttle control and system monitoring
+## Hardware
 
-## ✨ Key Features
+Both units use a **Heltec WiFi LoRa 32 V3** (ESP32-S3, SX1262) and an external 128x64 SSD1306 OLED. The Heltec's built-in display is not used.
 
-### 🎮 Remote Control
+### Main Unit pins
 
-- **Wireless LoRa Communication** (868MHz) with up to several kilometers range
-- **Intuitive Button Interface** for throttle adjustment (0-100%)
-- **OLED Display** showing battery level, connection status, and throttle percentage
-- **Emergency Safety Features** with automatic connection monitoring
+| Function | GPIO | Notes |
+|---|---|---|
+| Start button | 2 | To GND |
+| Stop button | 4 | **Normally closed** to GND. Pressed or broken wire = stop |
+| Choke button | 5 | To GND |
+| Brake button | 6 | To GND |
+| Up button | 7 | To GND |
+| Down button | 40 | To GND |
+| Starter relay | 41 | LOW = starter on |
+| Stop relay | 42 | HIGH = stop engine |
+| Gas servo | 35 | |
+| Choke servo | 36 | |
+| Brake servo | 47 | |
+| OLED SDA / SCL | 19 / 20 | |
 
-### 🏄‍♂️ Multiple Riding Modes
+### Remote pins
 
-- **SURF Mode**: Optimized for wakeboarding riding with responsive throttle
-- **SKIM Mode**: Smooth acceleration for skimboarding
-- **SMOOTH Mode**: Gentle throttle response for beginners
-- **MANUAL Mode**: Direct throttle control for experienced riders
+| Function | GPIO | Notes |
+|---|---|---|
+| Up button | 7 | To GND |
+| Down button | 4 | To GND |
+| OLED SDA / SCL | 19 / 20 | |
+| Battery voltage | 1 | On the Heltec board, switched with GPIO 37 |
 
-### 🛡️ Safety Systems
+### Engine stop wiring
 
-- **Heartbeat Monitoring**: Automatic engine shutdown if remote connection is lost
-- **Emergency Stop**: Instant motor cutoff via remote or physical buttons
-- **Dead Man's Switch**: Configurable auto-stop when remote buttons aren't pressed
-- **Connection Status**: Real-time display of signal strength and connectivity
+The engine must stop when the Main Unit loses power, and no software can do that. Wire the stop relay so that its **normally closed** contact pulls the spark plug to ground:
 
-### 🌐 Web Interface
+| Main Unit | GPIO 42 | Stop relay | Spark |
+|---|---|---|---|
+| No power | - | released | grounded, engine stops |
+| Stop or cooldown | HIGH | released | grounded, engine stops |
+| Ready or running | LOW | pulled in | free |
 
-- **WiFi Access Point** for configuration and monitoring
-- **Real-time Statistics** including ride time and performance metrics
-- **Settings Management** for LoRa parameters and safety timeouts
-- **System Diagnostics** and troubleshooting information
+Check all three rows with a multimeter before connecting an engine. If the relay is pulled in during a stop, its input logic is the wrong way round for this firmware.
 
-### ⚙️ Engine Control
+## Build and flash
 
-- **Servo-Controlled Throttle**: Precise gas control (0-100%)
-- **Electric Starter**: Automated engine starting sequence
-- **Choke Control**: Servo-operated choke for cold starts
-- **Brake System**: Optional brake servo integration
-
-## 🔧 Hardware Requirements
-
-### Main Display Unit
-
-- **ESP32**: Heltec WiFi LoRa 32 V3
-- **LoRa Module**: SX1262 (868MHz)
-- **Display**: OLED display for system status
-- **Servos**: Gas throttle, choke, and optional brake servos
-- **Relays**: Starter and safety relay systems
-- **Buttons**: Physical start/stop/mode controls
-
-### Remote Control Unit
-
-- **ESP32**: Heltec WiFi LoRa 32 V3
-- **LoRa Module**: SX1262 (868MHz)
-- **Display**: OLED for status and menu
-- **Buttons**: Up/Down for throttle control
-- **Battery**: Rechargeable LiPo with voltage monitoring
-- **Case**: Waterproof enclosure for marine use
-
-## 🚀 Quick Start
-
-### Prerequisites
-
-- [PlatformIO](https://platformio.org/) installed
-- ESP32 development knowledge
-- Basic electronics and servo wiring skills
-
-## 📋 Configuration
-
-### LoRa Settings
-
-Configure radio parameters in the web interface or via code:
-
-- **Frequency**: 868.0 MHz (adjustable)
-- **Power**: 14 dBm (adjustable 2-20 dBm)
-- **Spreading Factor**: 8 (balance of range vs. speed)
-- **Bandwidth**: 125 kHz
-- **Coding Rate**: 4/5
-
-### Safety Parameters
-
-- **Heartbeat Timeout**: 2000ms (connection loss threshold)
-- **Stop Delay**: 5000ms (remote stop timeout)
-- **Emergency Stop**: Immediate motor cutoff
-
-## 🎯 Usage
-
-### Starting the System
-
-1. Power on both main and remote units
-2. Wait for LoRa connection establishment
-3. Use physical start button or web interface to begin
-4. Select desired riding mode (SURF/SKIM/SMOOTH/MANUAL)
-
-### Remote Operation
-
-- **Single Press Up/Down**: Adjust throttle in 1% increments
-- **Hold Up/Down**: Rapid throttle adjustment
-- **Triple Press**: Enter menu mode for larger adjustments
-- **Emergency**: Connection loss triggers automatic stop
-
-### Mode Switching
-
-- **Up + Down + Stop**: Cycle through riding modes
-- Each mode has optimized throttle response curves
-- Mode selection persists between power cycles
-
-## 🏗️ Architecture
-
-The system uses a multi-layered architecture:
-
-```
-┌─────────────────┐    LoRa 868MHz    ┌─────────────────┐
-│  Remote Control │ ←─────────────────→ │  Main Display   │
-│                 │                    │                 │
-│ • Button Input  │                    │ • Engine Control│
-│ • OLED Display  │                    │ • Web Interface │
-│ • Battery Mon.  │                    │ • Safety Systems│
-│ • LoRa Comm.    │                    │ • LoRa Comm.    │
-└─────────────────┘                    └─────────────────┘
-                                              │
-                                              ▼
-                                       ┌─────────────────┐
-                                       │ Engine Hardware │
-                                       │                 │
-                                       │ • Gas Servo     │
-                                       │ • Starter Relay │
-                                       │ • Choke Servo   │
-                                       │ • Safety Relays │
-                                       └─────────────────┘
-```
-
-### Core Libraries
-
-- **RiiWynchProtocol**: LoRa communication protocol and message handling
-- **RiiWynchDisplay**: OLED display management and UI rendering
-- **RiiWynchInput**: Button handling with debouncing and gesture recognition
-
-### Communication Protocol
-
-Messages use a structured format with priorities:
-
-- **CRITICAL**: START_MOTOR, STOP_MOTOR (safety-critical)
-- **HIGH**: ACK messages, MODE_UPDATE
-- **NORMAL**: VALUE_SET, DISPLAY_UPDATE, KEEPALIVE
-- **LOW**: HEARTBEAT, routine status
-
-## 🛠️ Development
-
-### Project Structure
-
-```
-RiiWynch/
-├── main_display/          # Main engine controller
-│   └── src/              # Core control logic
-├── remote_display/        # Handheld remote
-│   └── src/              # Remote interface logic
-├── lib/                  # Custom libraries
-│   ├── RiiWynchProtocol/ # LoRa communication
-│   ├── RiiWynchDisplay/  # Display management
-│   └── RiiWynchInput/    # Input handling
-└── platformio.ini        # Build configuration
-```
-
-### Key Components
-
-- **StateManager**: System state and throttle control
-- **LoRaManager**: Wireless communication handling
-- **DisplayManager**: OLED interface and status display
-- **ProfileManager**: Riding mode management
-- **HeartbeatManager**: Connection monitoring and safety
-- **TaskManager**: FreeRTOS task coordination
-
-## 🔒 Safety Considerations
-
-⚠️ **IMPORTANT**: This system controls motorized watercraft. Always follow these safety guidelines:
-
-1. **Test thoroughly** in controlled environments before water use
-2. **Maintain redundant safety systems** (physical kill switches)
-3. **Check LoRa connection** before each use
-4. **Monitor battery levels** on both devices
-5. **Follow local regulations** for motorized watercraft
-6. **Use appropriate safety gear** (life jackets, etc.)
-
-## 📊 Monitoring and Diagnostics
-
-### Serial Output
-
-Both units provide detailed logging:
+Install [PlatformIO](https://platformio.org/) (for example the VS Code extension), then flash each board with its own environment:
 
 ```bash
-pio device monitor -e main_display
-pio device monitor -e remote_display
+pio run -e main_display -t upload
+pio run -e remote_display -t upload
 ```
 
-### Web Interface
+With both boards plugged in, add `--upload-port` so that each gets the right firmware. The `_production` environments build the same firmware without debug logging.
 
-Access via WiFi AP (192.168.4.1) for:
+**Always flash both units from the same version.** Units with different protocol versions ignore each other, and the Remote then shows `NO LINK`.
 
-- Real-time system status
-- LoRa signal strength
-- Ride statistics and logs
-- Configuration settings
-- Troubleshooting information
+Keep ESP32Servo at 3.0.6: version 6.0.0 sends the choke signal to the gas servo.
 
-## 🤝 Contributing
+## Pairing
 
-We welcome contributions! Please:
+A Main Unit only obeys the Remote it is paired with, so several winches can be used near each other.
 
-1. Fork the repository
-2. Create a feature branch
-3. Follow existing code style
-4. Add appropriate documentation
-5. Submit a pull request
+- **First time:** switch on both units. They pair by themselves within a few seconds. Set up one winch at a time.
+- **New Remote:** open the *Remote* tab of the web interface and press *Pair new remote*. Within 60 seconds, switch on the Remote while holding both of its buttons until it shows `PAIR`. The old Remote stops working once the new one is paired.
 
-## 🆘 Support
+The pairing survives restarts. It prevents mix-ups, but it is not encryption and does not protect against a deliberate attack. All units share one radio channel, so a second winch nearby can still cause lost packets.
 
-For issues, questions, or contributions:
+## Using the Remote
 
-- **Issues**: Use GitHub Issues for bug reports
-- **Discussions**: GitHub Discussions for questions
-- **Safety**: Always prioritize safety in modifications
+| Action | How |
+|---|---|
+| Start | Hold one button for about 1 second |
+| Ride | Keep holding at least one button |
+| Stop | Release both buttons |
+| Hands-free delay | While `READY`, hold both buttons for about 0.6 seconds. Repeat to switch it off |
+| Change speed | Tap 3 times, then use Up / Down. It is saved after 1.5 seconds without a press |
 
----
+With the **hands-free delay**, the engine keeps running for the set time after both buttons are released. It applies to one ride only and must be set again for the next one. `DELAY OFF` means that it was cancelled because the ride was cut short.
 
-**⚠️ Disclaimer**: This project involves controlling motorized watercraft. Users assume all responsibility for safe implementation, testing, and usage. Always follow local laws and safety regulations.
+After a ride was cut short, release both buttons before starting again.
+
+| Remote shows | Meaning |
+|---|---|
+| `READY` | A start will be accepted |
+| `ARMING` | Start requested |
+| `CRUISE` | Riding |
+| `STOP` | The engine is being stopped, or stop is pressed on the Main Unit |
+| `WAIT` | Cooldown, no start possible yet |
+| `RUN` | The engine was started at the Main Unit |
+| `NO LINK` | No contact with the paired Main Unit |
+| `PAIR` | Looking for a Main Unit to pair with |
+
+## Using the Main Unit
+
+- **Start / Stop**: start and stop locally. Stop always has priority.
+- **Up / Down**: change the speed.
+- **Up + Down for 1 second**: next mode (SURF, SKIM, SMOOTH, MANUAL, then your own profiles). The Main Unit always starts in SURF.
+- **Choke / Brake**: move the servo while pressed.
+
+In SURF, SKIM, SMOOTH and your own profiles the throttle follows a start ramp, with its own settings for each mode. MANUAL goes straight to the set speed after the starter.
+
+**A ride started at the Main Unit does not depend on the Remote.** Releasing the Remote's buttons or losing its signal does not stop it. Stop it at the Main Unit.
+
+## Web interface
+
+Connect to the Wi-Fi network `RiiWynch` (default password `123456789`) and open <http://192.168.4.1>.
+
+- **Home**: state, profile, set speed, Remote battery, signal and the last ride.
+- **Profiles**: start ramp with a live curve, separately for each profile.
+- **Engine**: starter time, stop cooldown and servo angles, the same for all profiles.
+- **Remote**: hands-free delay, connection and pairing.
+- **Stats**: starts, running time and the last 20 rides with length, end, weakest signal and Remote battery.
+- **Wi-Fi**: password. Change the default one, because anyone on this Wi-Fi can change the engine settings.
+
+Times are entered in seconds. Changed fields are highlighted until you press *Save*.
+
+**Your own profiles:** choose the profile you want to copy in the *Profiles* tab, enter a name under *New profile* and press *Add*. You can add up to 6, with names of up to 8 characters. The four built-in ones cannot be deleted.
+
+During a ride the web interface shows the live values, but refuses changes. It runs on its own processor core, so a slow phone cannot delay a stop.
+
+**Forgotten password:** hold Up + Down on the Main Unit while switching it on and keep holding for 3 seconds, until it shows `WIFI RST`. The default password is then valid again.
+
+## Safety functions
+
+| Situation | Reaction |
+|---|---|
+| Both Remote buttons released | Engine stop, after the hands-free delay if set |
+| Main Unit gets no valid run signal for 600 ms in a Remote ride | Engine stop |
+| Stop button pressed or its wire broken | Engine stop, no start possible |
+| Main Unit restarts | Engine stop for the cooldown time before any start is possible |
+| Main Unit loses power | Engine stop through the normally closed relay, see [Engine stop wiring](#engine-stop-wiring) |
+| Firmware hangs for 3 seconds | Restart, and so an engine stop |
+| Button still held after a ride was cut short | No new start until both buttons are released |
+
+The stop cooldown is 3 seconds by default and applies to all profiles (*Engine* tab). Make sure that this is long enough to bring your engine to a halt.
+
+## Radio
+
+| Setting | Value |
+|---|---|
+| Frequency | 869.525 MHz (EU and Swiss 869.4 to 869.65 MHz band) |
+| LoRa | SF7, 250 kHz, coding rate 4/5 |
+| Power | 14 dBm |
+| Poll interval | 120 ms while starting and riding, then 250 ms for 5 s, then 500 ms |
+
+The Remote polls and the Main Unit only ever replies. Each packet is about 23 to 26 ms long. This band allows 10 % transmit time on average. Each unit uses about 5 % when idle and about 20 % while riding, which averages out at 10 % with roughly 18 minutes of riding per hour. The profile is fixed in `lib/RiiWynchProtocol/Protocol.h`; check your local rules before using it elsewhere.
+
+## Project structure
+
+```
+main_display/src/       Main Unit firmware
+remote_display/src/     Remote firmware
+lib/RiiWynchProtocol/   Packets, pairing and radio driver
+lib/RiiWynchDisplay/    Shared display drawing
+lib/RiiWynchInput/      Buttons
+platformio.ini          Build environments
+```
+
+More: [how the system works](system_flowchart.md) and [terms used in the code](CONTEXT.md).
+
+To see the log of a connected board, run `pio device monitor`. GitHub builds all four environments for every pull request.

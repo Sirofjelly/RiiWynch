@@ -30,7 +30,7 @@ void DisplayManager::update(int percentage, float rssi, const char* mode, bool i
   u8g2.drawStr(6, 13, mode);
 
   // RSSI from last valid Remote packet
-  if (isConnected) {
+  if (isConnected && !_pairingOpen) {
     char rssiBuf[10];
     if (rssi <= -900.0f) {
       snprintf(rssiBuf, sizeof(rssiBuf), "NO RSSI");
@@ -41,7 +41,7 @@ void DisplayManager::update(int percentage, float rssi, const char* mode, bool i
     u8g2.drawStr(128 - rssiWidth - 6, 13, rssiBuf);
   } else {
     // Show disconnected icon instead of RSSI when not connected
-    const char* noRemoteText = "NO REMOTE";
+    const char* noRemoteText = _pairingOpen ? "PAIRING" : "NO REMOTE";
     int16_t noRemoteWidth = u8g2.getStrWidth(noRemoteText);
     u8g2.drawStr(128 - noRemoteWidth - 6, 13, noRemoteText);
   }
@@ -99,6 +99,10 @@ void DisplayManager::startModeDisplay(const char* modeText, unsigned long displa
   RiiWynch::UI::drawFrame(u8g2);
   u8g2.setFont(u8g2_font_helvB18_tf); // Medium font for mode labels
   int16_t width = u8g2.getStrWidth(_modeDisplayText);
+  if (width > 116) { // Keep long profile names inside the frame
+    u8g2.setFont(u8g2_font_helvB14_tf);
+    width = u8g2.getStrWidth(_modeDisplayText);
+  }
   u8g2.drawStr((128 - width) / 2, 44, _modeDisplayText);
   u8g2.sendBuffer();
 }
@@ -142,7 +146,7 @@ void DisplayManager::drawStopScreen(const char* title, float rssi, const char* m
   u8g2.drawStr(6, 13, mode);
 
   // RSSI from last valid Remote packet
-  if (isConnected) {
+  if (isConnected && !_pairingOpen) {
     char rssiBuf[10];
     if (rssi <= -900.0f) {
       snprintf(rssiBuf, sizeof(rssiBuf), "NO RSSI");
@@ -153,7 +157,7 @@ void DisplayManager::drawStopScreen(const char* title, float rssi, const char* m
     u8g2.drawStr(128 - rssiWidth - 6, 13, rssiBuf);
   } else {
     // Show the disconnect status in the same top-right area as RSSI.
-    const char* noRemote = "NO REMOTE";
+    const char* noRemote = _pairingOpen ? "PAIRING" : "NO REMOTE";
     int16_t noRemoteWidth = u8g2.getStrWidth(noRemote);
     u8g2.drawStr(128 - noRemoteWidth - 6, 13, noRemote);
   }

@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <esp_task_wdt.h>
+#include <esp_system.h>
 #include "Buttons.h"
 #include "Relays.h"
 #include "Servos.h"
@@ -10,6 +11,7 @@
 #include "Settings.h"
 #include "LoRaManager.h"
 #include "ProfileManager.h"
+#include "RideLog.h"
 #include "Button.h"
 
 // Component instances
@@ -50,9 +52,28 @@ static void setupWatchdog() {
   esp_task_wdt_add(NULL);
 }
 
+// Up + Down held for 3 s while switching on: back to the default Wi-Fi password
+static bool resetWifiPasswordIfRequested() {
+  static constexpr unsigned long HOLD_MS = 3000;
+  const unsigned long start = millis();
+  while (upButton.isPressed() && downButton.isPressed()) {
+    if (millis() - start >= HOLD_MS) {
+      const bool ok = saveWifiPassword(DEFAULT_WIFI_PASSWORD);
+      Serial.println(ok ? "[Main] Wi-Fi password reset to default" : "[Main] Wi-Fi password reset failed");
+      return ok;
+    }
+    upButton.update();
+    downButton.update();
+    delay(5);
+  }
+  return false;
+}
+
 void setup() {
   Serial.begin(115200);
-  Serial.println("Starting Setup (Fast LoRa Poll-Response v2)...");
+  setupRelays(); // First: stops an engine left running by a restart during a ride
+  Serial.printf("Starting Setup (Fast LoRa Poll-Response v%u), reset reason %d...\n",
+                RiiWynch::Protocol::PROTOCOL_VERSION, static_cast<int>(esp_reset_reason()));
 
   upButton.onPress([&]() {
     if (!profileManager.isInModeSwitchState()) {
@@ -79,20 +100,25 @@ void setup() {
   upButton.begin();
   downButton.begin();
   setupButtons();
-  setupRelays();
   setupServos();
   setupStartup();
+  const bool wifiReset = resetWifiPasswordIfRequested();
   setupWebUI();
   display.begin();
 
   loadGlobalSettings();
   loadStats();
+  loadRideLog();
   profileManager.begin();
 
   display.update(state.getDisplayedPercentage(),
                  loraManager.getCurrentRSSI(),
                  profileManager.getCurrentModeName(),
                  loraManager.isRemoteConnected());
+
+  if (wifiReset) {
+    display.startModeDisplay("WIFI RST", 3000);
+  }
 
   if (!loraManager.begin()) {
     Serial.println("Failed to initialize LoRa Manager!");
@@ -161,10 +187,10 @@ void loop() {
   const bool stopTrigger = localStopPressed || isStopped;
   updateStartup(startTrigger, stopTrigger, disconnectedLocalOverrideActive);
 
-  // 5. Pause WebUI HTTP handling during active pulls so WiFi/NVS never adds control latency
-  if (state.getState() != StateManager::State::RUNNING) {
-    handleWebUI();
-  }
+  saveRideLogIfNeeded();
+
+  // 5. Answer the web interface. During a ride it can only read, see WebUI.cpp
+  handleWebUI(state.getState() == StateManager::State::RUNNING);
 
   // 6. Mode switching & OLED refresh
   profileManager.update();
@@ -197,6 +223,7 @@ void handleDisplayUpdates(const char* stopTitle) {
   static unsigned long lastDisplayRefreshTime = 0;
   static constexpr unsigned long DISPLAY_REFRESH_INTERVAL = 250;
 
+  display.setPairingOpen(loraManager.isPairingOpen());
   const bool modeActive = display.isModeDisplayActive();
   const int dispPct = state.getDisplayedPercentage();
   const char* currentMode = profileManager.getCurrentModeName();

@@ -44,6 +44,26 @@ void saveRemoteSettings() {
     }
 }
 
+uint16_t loadPairId() {
+    if (!preferences.begin("riiwynch_remote", false)) {
+        Serial.println("⚠️ [Remote] Failed to initialize Preferences for pairing");
+        return 0;
+    }
+    uint16_t pairId = preferences.getUShort("pair_id", 0);
+    preferences.end();
+    return pairId;
+}
+
+bool savePairId(uint16_t pairId) {
+    if (!preferences.begin("riiwynch_remote", false)) {
+        Serial.println("⚠️ [Remote] Failed to initialize Preferences for pairing");
+        return false;
+    }
+    bool ok = preferences.putUShort("pair_id", pairId) > 0;
+    preferences.end();
+    return ok;
+}
+
 void applyReceivedRemoteSettings(unsigned long stopDelayMs) {
     unsigned long clampedDelayMs = constrain(stopDelayMs, 0UL, 30000UL);
     if (remoteStopDelayMs == clampedDelayMs) {

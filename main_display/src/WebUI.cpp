@@ -1,495 +1,327 @@
+#include <atomic>
 #include <WiFi.h>
 #include <WebServer.h>
-#include <math.h>
+#include "WebUI.h"
+#include "WebPage.h"
+#include "Buttons.h"
+#include "Relays.h"
 #include "Settings.h"
 #include "StateManager.h"
-#include "DisplayManager.h"
-#include "StartupManager.h"
 #include "LoRaManager.h"
-#include "LoRaTransceiver.h"
 #include "ProfileManager.h"
+#include "RideLog.h"
 
 const char* ssid = "RiiWynch";
-const char* password = "123456789";
+
+// The web server runs in its own task on the other core, so that a slow or lost phone can never
+// delay a stop. The task only talks to the phone. Everything that reads or changes data is a
+// handler that loop() runs in between, while the task waits for the result.
+using Handler = void (*)();
+static std::atomic<Handler> pendingHandler{nullptr};
+static bool pendingIsChange = false;
+static SemaphoreHandle_t handlerDone = nullptr;
+static int replyCode = 200;
+static String replyBody;
+
+// Set after a password change; the access point restarts once the reply has been sent
+static String newWifiPassword;
+static bool wifiRestartPending = false;
 
 WebServer server(80);
 
-// External variables
-extern unsigned long starterRelayTime;
-extern int stage1SpeedPercentage;
-extern unsigned long stage1Duration;
-extern int stage2SpeedPercentage;
-extern unsigned long stage2Duration;
-extern unsigned long stage3Duration;
-extern int gasIdleAngle;
-extern int gasMaxAngle;
-extern int chokeAngle;
-extern int brakeAngle;
-extern unsigned long stopCooldownDuration;
-extern bool manualMode;
-extern StateManager state;
+extern LoRaManager& getGlobalLoRaManager();
+extern ProfileManager& getGlobalProfileManager();
 
-extern DisplayManager display;
+static const char* jsonBool(bool value) {
+  return value ? "true" : "false";
+}
 
-extern unsigned long totalStarts;
-extern unsigned long totalRuntimeSeconds;
+static void reply(int code, const String& json) {
+  replyCode = code;
+  replyBody = json;
+}
 
-// Forward declarations
-extern StateManager& getGlobalStateManager();
-extern class LoRaManager& getGlobalLoRaManager();
-extern class ProfileManager& getGlobalProfileManager();
+// error must not contain characters that need escaping in JSON
+static void sendResult(const char* error, int errorCode = 400) {
+  if (error == nullptr) {
+    reply(200, "{\"success\":true}");
+  } else {
+    reply(errorCode, String("{\"success\":false,\"error\":\"") + error + "\"}");
+  }
+}
 
-void handleLoraStatus() {
+// ─────────────────────────────────────────
+//               READ VALUES
+// ─────────────────────────────────────────
+static const char* stateName() {
+  if (state.getState() == StateManager::State::STOPPED || isStopPressed()) return "STOP";
+  if (isStopRelayInCooldown()) return "WAIT";
+  return state.getState() == StateManager::State::RUNNING ? "RUN" : "READY";
+}
+
+static void handleLive() {
   LoRaManager& lora = getGlobalLoRaManager();
-  float rssi = lora.getCurrentRSSI();
-  unsigned long ageMs = lora.getLastRxAgeMs();
-  String json = "{";
-  json += "\"connected\":" + String(lora.isRemoteConnected() ? "true" : "false") + ",";
-  json += "\"rssi\":" + String(rssi <= -900.0f ? "null" : String(rssi, 1)) + ",";
-  json += "\"lastRxAgeMs\":" + String(ageMs == UINT32_MAX ? -1L : static_cast<long>(ageMs)) + ",";
-  json += "\"controlSource\":\"" + String(lora.getControlSourceName()) + "\",";
-  json += "\"activeRideId\":" + String(lora.getActiveRideId()) + ",";
-  json += "\"txCount\":" + String(lora.getTxCount()) + ",";
-  json += "\"rxCount\":" + String(lora.getRxCount()) + ",";
-  json += "\"txFailures\":" + String(lora.getTxFailureCount()) + ",";
-  json += "\"rxErrors\":" + String(lora.getRxErrorCount());
-  json += "}";
-  server.send(200, "application/json", json);
+  ProfileManager& profiles = getGlobalProfileManager();
+  const float rssi = lora.getCurrentRSSI();
+  String json = "{\"state\":\"" + String(stateName()) + "\"";
+  json += ",\"profile\":" + String(profiles.getCurrentProfile());
+  json += ",\"profileName\":\"" + String(profiles.getCurrentModeName()) + "\"";
+  json += ",\"setSpeed\":" + String(state.getTargetPercentage());
+  json += ",\"connected\":" + String(jsonBool(lora.isRemoteConnected()));
+  json += ",\"rssi\":" + (rssi <= -900.0f ? String("null") : String(rssi, 0));
+  json += ",\"batteryMv\":" + String(lora.getRemoteBatteryMv());
+  json += ",\"paired\":" + String(jsonBool(lora.isPaired()));
+  json += ",\"pairingOpen\":" + String(jsonBool(lora.isPairingOpen()));
+  json += ",\"rx\":" + String(lora.getRxCount()) + ",\"tx\":" + String(lora.getTxCount());
+  json += ",\"rxErrors\":" + String(lora.getRxErrorCount()) + ",\"txFailures\":" + String(lora.getTxFailureCount());
+  json += ",\"defaultPassword\":" + String(jsonBool(usesDefaultWifiPassword())) + "}";
+  reply(200, json);
 }
 
-void handleLoraPage() {
+static void sendSettings() {
   using namespace RiiWynch::Protocol;
+  ProfileManager& profiles = getGlobalProfileManager();
 
-  String html_content = R"rawliteral(
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8">
-  <title>RiiWynch LoRa Link</title>
-  <style>
-    body { background-color: #111; color: #00ffff; font-family: sans-serif; text-align: center; padding: 36px; margin-top: 100px; }
-    .navbar { background-color: #222; overflow: hidden; position: fixed; top: 0; width: 100%; left: 0; z-index: 1000; }
-    .navbar a { float: left; display: block; color: #00ffff; text-align: center; padding: 14px 16px; text-decoration: none; font-size: 1.8em; }
-    .navbar a:hover { background-color: #ddd; color: black; }
-    .navbar a.active { background-color: #ff00ff; color: white; }
-    h3 { font-size: 2.5em; margin: 35px 0 20px 0; color: #ff00ff; border-bottom: 2px solid #ff00ff; padding-bottom: 10px; }
-    .kv-row { display: flex; justify-content: space-between; margin: 14px auto; max-width: 720px; font-size: 1.8em; border-bottom: 1px solid #222; padding-bottom: 8px; }
-    .kv-label { color: #aaa; }
-    .kv-val { color: #00ffff; font-weight: bold; }
-    .badge-ok { color: #00ff00; }
-    .badge-err { color: #ff4444; }
-    .footer { font-size: 1.2em; color: #888; text-align: center; margin-top: 50px; }
-  </style>
-</head>
-<body>
-  <div class="navbar">
-    <a href="/">Settings</a>
-    <a href="/lora" class="active">LoRa</a>
-    <a href="/stats">Stats</a>
-  </div>
-  <h3>Live Link Diagnostics</h3>
-  <div class="kv-row"><span class="kv-label">Remote Link</span><span class="kv-val" id="linkState">--</span></div>
-  <div class="kv-row"><span class="kv-label">RSSI</span><span class="kv-val" id="rssi">--</span></div>
-  <div class="kv-row"><span class="kv-label">Last Packet Age</span><span class="kv-val" id="lastRxAge">--</span></div>
-  <div class="kv-row"><span class="kv-label">Control Source</span><span class="kv-val" id="ctrlSrc">--</span></div>
-  <div class="kv-row"><span class="kv-label">Active Ride ID</span><span class="kv-val" id="rideId">--</span></div>
-  <div class="kv-row"><span class="kv-label">RX / TX Packets</span><span class="kv-val" id="pktCounts">--</span></div>
-  <div class="kv-row"><span class="kv-label">RX Errors / TX Fails</span><span class="kv-val" id="errCounts">--</span></div>
+  String json = "{\"profile\":" + String(profiles.getCurrentProfile());
+  json += ",\"manual\":" + String(jsonBool(profiles.isManualMode()));
+  json += ",\"setSpeed\":" + String(state.getTargetPercentage());
+  json += ",\"profiles\":[";
+  bool first = true;
+  for (int i = 0; i < MAX_PROFILES; ++i) {
+    if (!profiles.exists(i)) continue;
+    json += String(first ? "" : ",") + "{\"id\":" + String(i) + ",\"name\":\"" + profiles.getName(i) +
+            "\",\"builtIn\":" + jsonBool(profiles.isBuiltIn(i)) + "}";
+    first = false;
+  }
+  json += "],\"values\":{";
+  json += "\"stage1Speed\":" + String(stage1SpeedPercentage);
+  json += ",\"stage1Duration\":" + String(stage1Duration);
+  json += ",\"stage2Speed\":" + String(stage2SpeedPercentage);
+  json += ",\"stage2Duration\":" + String(stage2Duration);
+  json += ",\"stage3Duration\":" + String(stage3Duration);
+  json += ",\"gasIdleAngle\":" + String(gasIdleAngle);
+  json += ",\"gasMaxAngle\":" + String(gasMaxAngle);
+  json += ",\"chokeAngle\":" + String(chokeAngle);
+  json += ",\"brakeAngle\":" + String(brakeAngle);
+  json += ",\"starterRelayTime\":" + String(starterRelayTime);
+  json += ",\"stopCooldownDuration\":" + String(stopCooldownDuration);
+  json += ",\"remoteStopDelayMs\":" + String(remoteStopDelayMs);
+  json += "},\"radio\":[";
+  json += "[\"Frequency\",\"" + String(RadioConfig::FREQUENCY_MHZ, 3) + " MHz\"]";
+  json += ",[\"LoRa\",\"SF" + String(RadioConfig::SPREADING_FACTOR) + ", " + String(RadioConfig::BANDWIDTH_KHZ, 0) +
+          " kHz, 4/" + String(RadioConfig::CODING_RATE) + "\"]";
+  json += ",[\"Power\",\"" + String(RadioConfig::TX_POWER_DBM) + " dBm\"]";
+  json += ",[\"Stop after signal loss\",\"" + String(TimingConfig::REMOTE_RUN_FAILSAFE_MS / 1000.0f, 1) + " s\"]";
+  json += ",[\"Protocol version\",\"" + String(PROTOCOL_VERSION) + "\"]]}";
+  reply(200, json);
+}
 
-  <h3>Fixed Fast LoRa Profile</h3>
-)rawliteral";
-
-  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">Protocol</span><span class=\"kv-val\">Poll-Response v" + String(PROTOCOL_VERSION) + "</span></div>";
-  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">Frequency</span><span class=\"kv-val\">" + String(RadioConfig::FREQUENCY_MHZ, 3) + " MHz</span></div>";
-  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">Spreading Factor</span><span class=\"kv-val\">SF" + String(RadioConfig::SPREADING_FACTOR) + "</span></div>";
-  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">Bandwidth</span><span class=\"kv-val\">" + String(RadioConfig::BANDWIDTH_KHZ, 1) + " kHz</span></div>";
-  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">Coding Rate</span><span class=\"kv-val\">4/" + String(RadioConfig::CODING_RATE) + "</span></div>";
-  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">TX Power</span><span class=\"kv-val\">" + String(RadioConfig::TX_POWER_DBM) + " dBm</span></div>";
-  html_content += "<div class=\"kv-row\"><span class=\"kv-label\">Run Fail-Safe Timeout</span><span class=\"kv-val\">" + String(TimingConfig::REMOTE_RUN_FAILSAFE_MS) + " ms</span></div>";
-
-  html_content += R"rawliteral(
-  <div class="footer">Mit ❤ vom Silvan</div>
-  <script>
-    function refreshStatus() {
-      fetch('/loraStatus')
-        .then(r => r.json())
-        .then(d => {
-          const link = document.getElementById('linkState');
-          link.textContent = d.connected ? 'CONNECTED' : 'DISCONNECTED';
-          link.className = 'kv-val ' + (d.connected ? 'badge-ok' : 'badge-err');
-          document.getElementById('rssi').textContent = d.rssi === null ? 'NO RSSI' : (d.rssi.toFixed(0) + ' dBm');
-          document.getElementById('lastRxAge').textContent = d.lastRxAgeMs < 0 ? 'Never' : (d.lastRxAgeMs + ' ms');
-          document.getElementById('ctrlSrc').textContent = d.controlSource;
-          document.getElementById('rideId').textContent = d.activeRideId;
-          document.getElementById('pktCounts').textContent = d.rxCount + ' / ' + d.txCount;
-          document.getElementById('errCounts').textContent = d.rxErrors + ' / ' + d.txFailures;
-        })
-        .catch(() => {});
+static void handleStats() {
+  String json = "{\"starts\":" + String(totalStarts) + ",\"runtime\":" + String(totalRuntimeSeconds) + ",\"rides\":[";
+  for (int i = 0; i < RIDE_LOG_SIZE; ++i) {
+    const RideRecord* ride = getRide(i);
+    if (ride == nullptr) {
+      break;
     }
-    refreshStatus();
-    setInterval(refreshStatus, 1000);
-  </script>
-</body>
-</html>)rawliteral";
-
-  server.send(200, "text/html", html_content);
+    const RideEnd end = static_cast<RideEnd>(ride->end);
+    const bool active = isRideActive(*ride);
+    json += String(i ? "," : "") + "{\"number\":" + String(ride->number) + ",\"mode\":\"" + ride->mode + "\"";
+    // The length is unknown during the ride and if the Main Unit restarted
+    json += ",\"seconds\":" + (end == RideEnd::MAIN_RESTARTED ? String("null") : String(ride->durationSeconds));
+    json += ",\"remote\":" + String(jsonBool(ride->remote)) + ",\"end\":\"" + (active ? "Riding now" : getRideEndText(*ride)) + "\"";
+    json += ",\"normal\":" + String(jsonBool(active || end == RideEnd::RELEASED || end == RideEnd::STOP_BUTTON));
+    json += ",\"rssi\":" + String(ride->weakestRssi) + ",\"batteryMv\":" + String(ride->remoteBatteryMv) + "}";
+  }
+  json += "]}";
+  reply(200, json);
 }
 
-void handleRoot() {
-  // Get current state from ProfileManager instead of globals
-  ProfileManager& profileMgr = getGlobalProfileManager();
-  loadSettingsForProfile(profileMgr.getCurrentProfile()); // Load current profile's values
-  loadGlobalSettings(); // Load global LoRa settings
-
-  String html_content = R"rawliteral(
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8">
-  <title>RiiWynch Settings</title>
-  <style>
-    body { background-color: #111; color: #00ffff; font-family: sans-serif; text-align: center; padding: 36px; margin-top: 100px; }
-    .navbar { background-color: #222; overflow: hidden; position: fixed; top: 0; width: 100%; left: 0; z-index: 1000; }
-    .navbar a { float: left; display: block; color: #00ffff; text-align: center; padding: 14px 16px; text-decoration: none; font-size: 1.8em; }
-    .navbar a:hover { background-color: #ddd; color: black; }
-    .navbar a.active { background-color: #ff00ff; color: white; }
-    h2 { font-size: 3.3em; margin-bottom: 35px; }
-    h3 { font-size: 2.5em; margin: 35px 0 20px 0; color: #ff00ff; border-bottom: 2px solid #ff00ff; padding-bottom: 10px; }
-    .status-message { background-color: rgba(0, 255, 0, 0.2); color: #00ff00; padding: 18px; margin: 24px auto; border-radius: 13px; border: 2.75px solid #00ff00; max-width: 90%; font-size: 2em; display: none; }
-    .form-row { display: flex; align-items: center; justify-content: flex-start; margin: 18px auto; max-width: 900px; }
-    label { display: inline-block; width: 500px; text-align: right; margin-right: 40px; font-size: 2em; vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    input[type="text"] { width: 5ch; min-width: 5ch; max-width: 5ch; padding: 11px; background: transparent; border: 2.75px solid #ff00ff; color: #00ffff; font-family: sans-serif; font-size: 2em; border-radius: 13px; text-align: center; margin-left: 0; }
-    .button { font-size: 2em; width: 260px; min-width: 10ch; max-width: 20ch; padding: 11px; border: 2.75px solid #ff00ff; color: #00ffff; background: transparent; font-family: sans-serif; border-radius: 13px; margin: 10px 0 26px 0; cursor: pointer; display: inline-block; white-space: nowrap; }
-    .mode-row { font-size: 2em; margin: 26px auto 0 auto; display: flex; justify-content: center; align-items: center; gap: 16px; }
-    .mode-btn-row { display: flex; justify-content: center; margin: 10px auto 26px auto; }
-    #profileInput { width: 260px; min-width: 10ch; max-width: 20ch; font-size: 2em; }
-    .section-separator { margin: 40px 0; }
-    .footer { font-size: 1.2em; color: #888; text-align: center; margin-top: 50px; }
-  </style>
-</head>
-<body>
-  <div class="navbar">
-    <a href="/" class="active">Settings</a>
-    <a href="/lora">LoRa</a>
-    <a href="/stats">Stats</a>
-  </div>
-  <h2>RiiWynch Engine Settings</h2>
-  <div id="statusMessage" class="status-message"></div>
-  <div class="mode-row"><input type="text" id="profileInput" value=")rawliteral";
-  
-  // Use ProfileManager to get current mode name
-  html_content += profileMgr.getCurrentModeName();
-  
-  html_content += R"rawliteral(" readonly></div>
-  <div class="mode-btn-row"><button type="button" class="button" onclick="switchProfile()">Change Mode</button></div>
-  <form id="settingsForm" onsubmit="return false;">
-)rawliteral";
-
-  html_content += "<div class=\"form-row\"><label>Starter Relay Time (ms):</label><input name=\"starterRelayTime\" type=\"text\" value=\"" + String(starterRelayTime) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Stage 1 Speed (%) :</label><input name=\"stage1Speed\" type=\"text\" value=\"" + String(stage1SpeedPercentage) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Stage 1 Time (ms):</label><input name=\"stage1Duration\" type=\"text\" value=\"" + String(stage1Duration) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Stage 2 Speed (%) :</label><input name=\"stage2Speed\" type=\"text\" value=\"" + String(stage2SpeedPercentage) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Stage 2 Time (ms):</label><input name=\"stage2Duration\" type=\"text\" value=\"" + String(stage2Duration) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Ramp-down Time (ms):</label><input name=\"stage3Duration\" type=\"text\" value=\"" + String(stage3Duration) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Gas Idle Angle (°):</label><input name=\"gasIdleAngle\" type=\"text\" value=\"" + String(gasIdleAngle) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Gas Max Angle (°):</label><input name=\"gasMaxAngle\" type=\"text\" value=\"" + String(gasMaxAngle) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Choke Angle (°):</label><input name=\"chokeAngle\" type=\"text\" value=\"" + String(chokeAngle) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Brake Angle (°):</label><input name=\"brakeAngle\" type=\"text\" value=\"" + String(brakeAngle) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Stop Cooldown (ms):</label><input name=\"stopCooldownDuration\" type=\"text\" value=\"" + String(stopCooldownDuration) + "\"></div>";
-  html_content += "<div class=\"form-row\"><label>Remote Stop Delay (ms):</label><input name=\"remoteStopDelayMs\" type=\"text\" value=\"" + String(remoteStopDelayMs) + "\"></div>";
-  
-  html_content += R"rawliteral(
-    <button type="button" class="button" onclick="saveSettings()">Save</button>
-  </form>
-
-  <div class="footer">Mit ❤ vom Silvan</div>
-
-  <script>
-    const modeNames = ["SURF", "SKIM", "SMOOTH", "MANUAL"];
-    function updateModeBox() {
-      fetch('/getMode')
-        .then(response => response.json())
-        .then(data => {
-          document.getElementById('profileInput').value = modeNames[data.manualMode ? 3 : data.profile];
-        });
-    }
-    function showStatusMessage(message, isSuccess = true) {
-      const statusElem = document.getElementById('statusMessage');
-      statusElem.style.display = 'block';
-      statusElem.style.backgroundColor = isSuccess ? 'rgba(0, 255, 0, 0.2)' : 'rgba(255, 0, 0, 0.2)';
-      statusElem.style.borderColor = isSuccess ? '#00ff00' : '#ff0000';
-      statusElem.style.color = isSuccess ? '#00ff00' : '#ff0000';
-      statusElem.innerHTML = message;
-      setTimeout(() => { statusElem.style.display = 'none'; }, 5000);
-    }
-
-    function saveSettings() {
-      const form = document.getElementById('settingsForm');
-      const formData = new FormData(form);
-      fetch('/save', { method: 'POST', body: formData })
-      .then(response => response.json())
-      .then(data => { if(data.success) { showStatusMessage('Settings saved successfully'); } else { showStatusMessage('Error saving settings', false); } })
-      .catch(error => { showStatusMessage('Error saving settings: ' + error, false); });
-      updateModeBox();
-      return false;
-    }
-    function switchProfile() {
-      fetch('/switchProfile')
-        .then(response => response.json())
-        .then(data => {
-          updateModeBox();
-          document.querySelector('input[name="starterRelayTime"]').value = data.starterTime;
-          document.querySelector('input[name="stage1Duration"]').value = data.stage1Duration;
-          document.querySelector('input[name="stage1Speed"]').value = data.stage1Speed;
-          document.querySelector('input[name="stage2Duration"]').value = data.stage2Duration;
-          document.querySelector('input[name="stage2Speed"]').value = data.stage2Speed;
-          document.querySelector('input[name="stage3Duration"]').value = data.stage3Duration;
-          document.querySelector('input[name="gasIdleAngle"]').value = data.gasIdleAngle;
-          document.querySelector('input[name="gasMaxAngle"]').value = data.gasMaxAngle;
-          document.querySelector('input[name="chokeAngle"]').value = data.chokeAngle;
-          document.querySelector('input[name="brakeAngle"]').value = data.brakeAngle;
-          document.querySelector('input[name="stopCooldownDuration"]').value = data.stopCooldownDuration;
-          document.querySelector('input[name="remoteStopDelayMs"]').value = data.remoteStopDelayMs;
-          showStatusMessage('Switched to Mode ' + modeNames[data.manualMode ? 3 : data.profile]);
-        })
-        .catch(error => { showStatusMessage('Error switching mode: ' + error, false); });
-    }
-    // On page load, sync mode box
-    window.onload = updateModeBox;
-  </script>
-</body>
-</html>)rawliteral";
-
-  server.send(200, "text/html", html_content);
+// ─────────────────────────────────────────
+//              CHANGE VALUES
+// ─────────────────────────────────────────
+// Reads a number and limits it, so that no input can cause a division by zero or a
+// negative time. Returns whether the value was sent.
+template <typename T>
+static bool readValue(const char* name, T& value, long minimum, long maximum) {
+  if (!server.hasArg(name)) {
+    return false;
+  }
+  value = static_cast<T>(constrain(server.arg(name).toInt(), minimum, maximum));
+  return true;
 }
 
+static void handleSave() {
+  const int profile = getGlobalProfileManager().getCurrentProfile();
 
-
-void handleSetDefault() {
-  Serial.println("🔄 Saving values to profile...");
-  
-  // Save old values for debugging
-  unsigned long oldStarterTime = starterRelayTime;
-  int oldGasIdle = gasIdleAngle;
-  
-  // Parse values with signed conversion and strict bounds clamping so negative or zero
-  // inputs cannot wrap unsigned durations or cause division by zero in StartupManager.
-  if (server.hasArg("starterRelayTime")) {
-    long val = server.arg("starterRelayTime").toInt();
-    starterRelayTime = static_cast<unsigned long>(constrain(val, 100L, 10000L));
-    Serial.printf("  Starter Relay Time: %lu (was %lu)\n", starterRelayTime, oldStarterTime);
-  }
-  
-  if (server.hasArg("stage1Duration")) {
-    long val = server.arg("stage1Duration").toInt();
-    stage1Duration = static_cast<unsigned long>(constrain(val, 100L, 30000L));
-  }
-  
-  if (server.hasArg("stage1Speed")) {
-    long val = server.arg("stage1Speed").toInt();
-    stage1SpeedPercentage = static_cast<int>(constrain(val, 5L, 100L));
-  }
-  
-  if (server.hasArg("stage2Speed")) {
-    long val = server.arg("stage2Speed").toInt();
-    stage2SpeedPercentage = static_cast<int>(constrain(val, 5L, 100L));
-  }
-  
-  if (server.hasArg("stage2Duration")) {
-    long val = server.arg("stage2Duration").toInt();
-    stage2Duration = static_cast<unsigned long>(constrain(val, 100L, 30000L));
-  }
-  
-  if (server.hasArg("stage3Duration")) {
-    long val = server.arg("stage3Duration").toInt();
-    stage3Duration = static_cast<unsigned long>(constrain(val, 100L, 30000L));
-  }
-  
-  if (server.hasArg("gasIdleAngle")) {
-    long val = server.arg("gasIdleAngle").toInt();
-    gasIdleAngle = static_cast<int>(constrain(val, 0L, 180L));
-    Serial.printf("  Gas Idle Angle: %d (was %d)\n", gasIdleAngle, oldGasIdle);
-  }
-  
-  if (server.hasArg("gasMaxAngle")) {
-    long val = server.arg("gasMaxAngle").toInt();
-    gasMaxAngle = static_cast<int>(constrain(val, 0L, 180L));
+  // The profile can be changed at the Main Unit while the page is open. Without this check
+  // the values would overwrite another profile.
+  if (server.hasArg("profile") && server.arg("profile").toInt() != profile) {
+    sendResult("Not saved: the profile was changed at the main unit. Press Undo.", 409);
+    return;
   }
 
-  // Ensure max angle is never below idle angle
-  if (gasMaxAngle < gasIdleAngle) {
-    gasMaxAngle = gasIdleAngle;
+  bool ok = true;
+  if (server.hasArg("profile")) {
+    readValue("stage1Speed", stage1SpeedPercentage, 5, 100);
+    readValue("stage1Duration", stage1Duration, 100, 30000);
+    readValue("stage2Speed", stage2SpeedPercentage, 5, 100);
+    readValue("stage2Duration", stage2Duration, 100, 30000);
+    readValue("stage3Duration", stage3Duration, 100, 30000);
+    ok = saveSettingsForProfile(profile);
   }
-  
-  if (server.hasArg("chokeAngle")) {
-    long val = server.arg("chokeAngle").toInt();
-    chokeAngle = static_cast<int>(constrain(val, 0L, 180L));
+
+  bool globalChanged = readValue("starterRelayTime", starterRelayTime, 100, 10000);
+  globalChanged |= readValue("stopCooldownDuration", stopCooldownDuration, 500, 30000);
+  globalChanged |= readValue("remoteStopDelayMs", remoteStopDelayMs, 0, 30000);
+  globalChanged |= readValue("gasIdleAngle", gasIdleAngle, 0, 180);
+  globalChanged |= readValue("gasMaxAngle", gasMaxAngle, 0, 180);
+  globalChanged |= readValue("chokeAngle", chokeAngle, 0, 180);
+  globalChanged |= readValue("brakeAngle", brakeAngle, 0, 180);
+  if (globalChanged) {
+    gasMaxAngle = max(gasMaxAngle, gasIdleAngle);
+    ok = saveGlobalSettings() && ok;
   }
-  
-  if (server.hasArg("brakeAngle")) {
-    long val = server.arg("brakeAngle").toInt();
-    brakeAngle = static_cast<int>(constrain(val, 0L, 180L));
+
+  if (ok) {
+    sendSettings();
+  } else {
+    sendResult("The settings could not be saved", 500);
   }
-  
-  if (server.hasArg("stopCooldownDuration")) {
-    long val = server.arg("stopCooldownDuration").toInt();
-    stopCooldownDuration = static_cast<unsigned long>(constrain(val, 500L, 30000L));
-  }
-  
-  if (server.hasArg("remoteStopDelayMs")) {
-    long val = server.arg("remoteStopDelayMs").toInt();
-    remoteStopDelayMs = static_cast<unsigned long>(constrain(val, 0L, 30000L));
-    Serial.printf("  Remote Stop Delay: %lu ms (synced in next MainStatusPacket)\n", remoteStopDelayMs);
-  }
-  
-  // Explicitly save to the current profile using ProfileManager
-  ProfileManager& profileMgr = getGlobalProfileManager();
-  int currentProfileIndex = profileMgr.getCurrentProfile();
-  Serial.printf("🔵 Now saving to profile %d...\n", currentProfileIndex + 1);
-  saveSettingsForProfile(currentProfileIndex);
-  
-  // Also save global settings (like remoteStopDelayMs)
-  saveGlobalSettings();
-  
-  // Verify the values were actually saved by reading them back
-  unsigned long tempStarterTime = starterRelayTime;
-  int tempGasIdle = gasIdleAngle;
-  
-  loadSettingsForProfile(currentProfileIndex);
-  
-  Serial.printf("✅ Verification - Starter: %lu (expected %lu), Gas Idle: %d (expected %d)\n", 
-                starterRelayTime, tempStarterTime, gasIdleAngle, tempGasIdle);
-  
-  // Return a JSON response with success status for proper client handling
-  server.send(200, "application/json", "{\"success\":true}");
 }
 
-void handleToggleManual() {
-  if (server.hasArg("state")) {
-    bool newManualMode = server.arg("state") == "1";
-    ProfileManager& profileMgr = getGlobalProfileManager();
-    profileMgr.setManualMode(newManualMode);
-    
-    // Reset state machine to prevent ramping
-    getGlobalStateManager().setTargetPercentage(newManualMode ? 5 : 0);
+static int profileArg() {
+  return server.hasArg("id") && server.arg("id").length() > 0 ? server.arg("id").toInt() : -1;
+}
+
+static void handleSelectProfile() {
+  ProfileManager& profiles = getGlobalProfileManager();
+  const int profile = profileArg();
+  if (!profiles.exists(profile)) {
+    sendResult("This profile does not exist");
+    return;
   }
-  server.send(200, "text/plain", "OK");
+  profiles.setProfile(profile);
+  sendResult(nullptr);
 }
 
-// Ensure the Web UI correctly reflects the current profile
-void handleSwitchProfile() {
-    ProfileManager& profileMgr = getGlobalProfileManager();
-    profileMgr.cycleProfile(); // Use ProfileManager to cycle profiles
-
-    // Prepare JSON response with all loaded settings
-    String jsonResponse = "{";
-    jsonResponse += "\"profile\":" + String(profileMgr.getCurrentProfile()) + ",";
-    jsonResponse += "\"starterTime\":" + String(starterRelayTime) + ",";
-    jsonResponse += "\"stage1Duration\":" + String(stage1Duration) + ",";
-    jsonResponse += "\"stage1Speed\":" + String(stage1SpeedPercentage) + ",";
-    jsonResponse += "\"stage2Duration\":" + String(stage2Duration) + ",";
-    jsonResponse += "\"stage2Speed\":" + String(stage2SpeedPercentage) + ",";
-    jsonResponse += "\"stage3Duration\":" + String(stage3Duration) + ",";
-    jsonResponse += "\"gasIdleAngle\":" + String(gasIdleAngle) + ",";
-    jsonResponse += "\"gasMaxAngle\":" + String(gasMaxAngle) + ",";
-    jsonResponse += "\"chokeAngle\":" + String(chokeAngle) + ",";
-    jsonResponse += "\"brakeAngle\":" + String(brakeAngle) + ",";
-    jsonResponse += "\"stopCooldownDuration\":" + String(stopCooldownDuration) + ",";
-    jsonResponse += "\"remoteStopDelayMs\":" + String(remoteStopDelayMs) + ",";
-    jsonResponse += "\"manualMode\":" + String(profileMgr.isManualMode() ? "true" : "false");
-    jsonResponse += "}";
-
-    server.send(200, "application/json", jsonResponse);
+static void handleAddProfile() {
+  sendResult(getGlobalProfileManager().addProfile(server.arg("name")));
 }
 
-void handleGetMode() {
-  ProfileManager& profileMgr = getGlobalProfileManager();
-  String jsonResponse = "{";
-  jsonResponse += "\"profile\":" + String(profileMgr.getCurrentProfile()) + ",";
-  jsonResponse += "\"manualMode\":" + String(profileMgr.isManualMode() ? "true" : "false");
-  jsonResponse += "}";
-  server.send(200, "application/json", jsonResponse);
+static void handleDeleteProfile() {
+  sendResult(getGlobalProfileManager().deleteProfile(profileArg()) ? nullptr : "This profile cannot be deleted");
 }
 
+static void handlePair() {
+  getGlobalLoRaManager().startPairing();
+  sendResult(nullptr);
+}
 
-
-void handleResetStats() {
+static void handleResetStats() {
   resetStats();
-  server.send(200, "text/plain", "OK");
+  sendResult(nullptr);
 }
 
-void handleStats() {
-  unsigned long hours = totalRuntimeSeconds / 3600;
-  unsigned long minutes = (totalRuntimeSeconds % 3600) / 60;
-  unsigned long seconds = totalRuntimeSeconds % 60;
+// The password is never logged or sent back to the browser
+static void handleWifiPassword() {
+  const String newPassword = server.arg("password");
+  if (!isValidWifiPassword(newPassword)) {
+    sendResult("Use 8 to 63 characters, no umlauts");
+    return;
+  }
+  if (!saveWifiPassword(newPassword)) {
+    sendResult("The password could not be saved", 500);
+    return;
+  }
+  Serial.println("[WebUI] Wi-Fi password changed");
+  sendResult(nullptr);
+  newWifiPassword = newPassword;
+  wifiRestartPending = true;
+}
 
-  String html_content = R"rawliteral(
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8">
-  <title>RiiWynch Statistics</title>
-  <style>
-    body { background-color: #111; color: #00ffff; font-family: sans-serif; text-align: center; padding: 36px; margin-top: 100px; }
-    .navbar { background-color: #222; overflow: hidden; position: fixed; top: 0; width: 100%; left: 0; z-index: 1000; }
-    .navbar a { float: left; display: block; color: #00ffff; text-align: center; padding: 14px 16px; text-decoration: none; font-size: 1.8em; }
-    .navbar a:hover { background-color: #ddd; color: black; }
-    .navbar a.active { background-color: #ff00ff; color: white; }
-    h2 { font-size: 3.3em; margin-bottom: 35px; }
-    .stat-item { font-size: 2em; margin: 20px; }
-    .button { font-size: 2em; width: 260px; padding: 11px; border: 2.75px solid #ff00ff; color: #00ffff; background: transparent; font-family: sans-serif; border-radius: 13px; margin-top: 40px; cursor: pointer; text-decoration: none; display: inline-block; }
-    .footer { font-size: 1.5em; color: #888; text-align: center; margin-top: 50px; }
-  </style>
-</head>
-<body>
-  <div class="navbar">
-    <a href="/">Settings</a>
-    <a href="/lora">LoRa</a>
-    <a href="/stats" class="active">Stats</a>
-  </div>
-  <h2>Engine Statistics</h2>
-  <div class="stat-item">Total Starts: <span id="totalStarts">)rawliteral";
-  html_content += String(totalStarts);
-  html_content += R"rawliteral(</span></div>
-  <div class="stat-item">Total Runtime: <span id="totalRuntime">)rawliteral";
-  html_content += String(hours) + "h " + String(minutes) + "m " + String(seconds) + "s";
-  html_content += R"rawliteral(</span></div>
-  <button type="button" class="button" onclick="resetStats()">Reset Stats</button>
-  <div class="footer">Mit ❤ vom Silvan</div>
-  <script>
-    function resetStats() {
-      if (confirm('Are you sure you want to reset all statistics? This cannot be undone.')) {
-        fetch('/resetStats', { method: 'POST' })
-        .then(response => {
-          if (response.ok) {
-            // Reload the page to show the reset values
-            location.reload();
-          } else {
-            alert('Error resetting statistics.');
-          }
-        });
-      }
+// ─────────────────────────────────────────
+//                  SERVER
+// ─────────────────────────────────────────
+static void handlePage() {
+  server.send_P(200, "text/html", WEB_PAGE);
+}
+
+static void startAccessPoint(const String& password) {
+  if (!WiFi.softAP(ssid, password.c_str())) {
+    Serial.println("[WebUI] Failed to start the Wi-Fi access point");
+  }
+}
+
+// Called in the web task: lets loop() run the handler and sends its reply
+static void runInLoop(Handler handler, bool isChange) {
+  pendingIsChange = isChange;
+  pendingHandler = handler;
+  xSemaphoreTake(handlerDone, portMAX_DELAY);
+  server.send(replyCode, "application/json", replyBody);
+}
+
+template <Handler handler>
+static void onRead() {
+  runInLoop(handler, false);
+}
+
+template <Handler handler>
+static void onChange() {
+  runInLoop(handler, true);
+}
+
+static void webTask(void*) {
+  for (;;) {
+    server.handleClient();
+
+    if (wifiRestartPending) {
+      wifiRestartPending = false;
+      delay(1000); // Time for the reply to arrive
+      WiFi.softAPdisconnect(false); // Also disconnects devices that used the old password
+      startAccessPoint(newWifiPassword);
+      Serial.println("[WebUI] Access point restarted");
     }
-  </script>
-</body>
-</html>)rawliteral";
-  server.send(200, "text/html", html_content);
+    delay(2);
+  }
 }
 
 void setupWebUI() {
-  WiFi.softAP(ssid, password);
-  server.on("/", handleRoot);
-  server.on("/stats", handleStats);
-  server.on("/resetStats", HTTP_POST, handleResetStats);
-  server.on("/save", HTTP_POST, handleSetDefault); // Change from "/set-default" to "/save"
-  server.on("/toggleManual", handleToggleManual);
-  server.on("/switchProfile", handleSwitchProfile);
-  server.on("/getMode", handleGetMode);
-  server.on("/loraStatus", handleLoraStatus);
-  server.on("/lora", handleLoraPage);
+  startAccessPoint(loadWifiPassword());
+  server.on("/", HTTP_GET, handlePage);
+  server.on("/lora", HTTP_GET, handlePage);  // Old addresses, in case they are bookmarked
+  server.on("/stats", HTTP_GET, handlePage);
+  server.on("/api/live", HTTP_GET, onRead<handleLive>);
+  server.on("/api/settings", HTTP_GET, onRead<sendSettings>);
+  server.on("/api/stats", HTTP_GET, onRead<handleStats>);
+  server.on("/api/save", HTTP_POST, onChange<handleSave>);
+  server.on("/profile/select", HTTP_POST, onChange<handleSelectProfile>);
+  server.on("/profile/add", HTTP_POST, onChange<handleAddProfile>);
+  server.on("/profile/delete", HTTP_POST, onChange<handleDeleteProfile>);
+  server.on("/pair", HTTP_POST, onChange<handlePair>);
+  server.on("/resetStats", HTTP_POST, onChange<handleResetStats>);
+  server.on("/wifiPassword", HTTP_POST, onChange<handleWifiPassword>);
   server.begin();
+
+  // Core 0, because loop() runs on core 1. Lowest priority, because the web server waits for a
+  // stalled phone without a pause: with a higher one the watchdog would restart the Main Unit.
+  handlerDone = xSemaphoreCreateBinary();
+  if (handlerDone == nullptr ||
+      xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, tskIDLE_PRIORITY, nullptr, 0) != pdPASS) {
+    Serial.println("[WebUI] Failed to start the web task");
+  }
 }
 
-void handleWebUI() {
-  server.handleClient();
+void handleWebUI(bool engineRunning) {
+  const Handler handler = pendingHandler;
+  if (handler == nullptr) {
+    return;
+  }
+  // Changes would write to flash, which takes too long during a ride
+  if (pendingIsChange && engineRunning) {
+    sendResult("Not possible while the engine is running", 409);
+  } else {
+    handler();
+  }
+  pendingHandler = nullptr;
+  xSemaphoreGive(handlerDone);
 }

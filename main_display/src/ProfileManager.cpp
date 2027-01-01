@@ -2,22 +2,22 @@
 #include "Settings.h"  // For loadSettingsForProfile() and global variables
 #include <Arduino.h>
 
-// Static member definitions
-const char* ProfileManager::modeNames[4] = {"SURF", "SKIM", "SMOOTH", "MANUAL"};
+using namespace RiiWynch::Protocol;
 
 ProfileManager::ProfileManager(StateManager& stateMgr, DisplayManager& displayMgr, Button& up, Button& down)
     : state(stateMgr),
       display(displayMgr),
       upButton(up),
       downButton(down),
-      modeState(0),
       currentProfile(0),
       manualMode(false) {
 }
 
 void ProfileManager::begin() {
     // Initialize with Auto 1 profile
-    modeState = 0;
+    for (int i = BUILT_IN_PROFILES; i < MAX_PROFILES; ++i) {
+        strlcpy(names[i], loadProfileName(i).c_str(), sizeof(names[i]));
+    }
     currentProfile = 0; // Always start in Auto 1
     manualMode = false;
     inModeSwitchState = false; // Initialize the flag
@@ -63,85 +63,95 @@ bool ProfileManager::isInModeSwitchState() const {
     return inModeSwitchState;
 }
 
-void ProfileManager::switchToNextMode() {
-    modeState = (modeState + 1) % 4;
-    manualMode = (modeState == 3);
-    currentProfile = modeState;
-    
+void ProfileManager::selectProfile(int profileIndex, unsigned long displayMs) {
+    currentProfile = profileIndex;
+    manualMode = (profileIndex == MANUAL_PROFILE);
+
     // Sync global variables
     ::currentProfile = this->currentProfile;
     ::manualMode = this->manualMode;
-    
+
     loadSettingsForProfile(currentProfile);
 
     // Display mode change confirmation using protected display method
-    display.startModeDisplay(modeNames[modeState], 2000); // Show for 2 seconds
-    
+    display.startModeDisplay(names[currentProfile], displayMs);
+
     if (manualMode) {
         state.setTargetPercentage(5);
     }
-    
-    Serial.printf("Mode switched to: %s (Profile %d)\n", modeNames[modeState], currentProfile + 1);
+
+    Serial.printf("Mode switched to: %s (Profile %d)\n", names[currentProfile], currentProfile + 1);
 }
 
-// New API methods for WebUI integration
+void ProfileManager::switchToNextMode() {
+    int next = currentProfile;
+    do {
+        next = (next + 1) % MAX_PROFILES;
+    } while (!exists(next));
+    selectProfile(next, 2000);
+}
+
 void ProfileManager::setProfile(int profileIndex) {
-    if (profileIndex < 0 || profileIndex > 3) {
+    if (!exists(profileIndex)) {
         Serial.printf("Invalid profile index: %d\n", profileIndex);
         return;
     }
-    
-    modeState = profileIndex;
-    currentProfile = profileIndex;
-    manualMode = (profileIndex == 3);
-    
-    // Sync global variables
-    ::currentProfile = this->currentProfile;
-    ::manualMode = this->manualMode;
-    
-    loadSettingsForProfile(currentProfile);
-    display.startModeDisplay(modeNames[modeState], 1500);
-    
-    if (manualMode) {
-        state.setTargetPercentage(5);
-    }
-    
-    Serial.printf("Profile set to: %s (Profile %d)\n", modeNames[modeState], currentProfile + 1);
+    selectProfile(profileIndex, 1500);
 }
 
-void ProfileManager::setManualMode(bool manual) {
-    manualMode = manual;
-    modeState = manual ? 3 : currentProfile;
-    
-    // Sync global variables
-    ::manualMode = this->manualMode;
-    
-    if (manual) {
-        currentProfile = 3;
-        ::currentProfile = 3;
-        state.setTargetPercentage(5);
-        display.startModeDisplay(modeNames[3], 1500);
-    } else {
-        // When exiting manual mode, go back to the last auto profile
-        if (currentProfile == 3) {
-            currentProfile = 0; // Default to SURF if we were in manual
+bool ProfileManager::exists(int profileIndex) const {
+    return profileIndex >= 0 && profileIndex < MAX_PROFILES && names[profileIndex][0] != '\0';
+}
+
+const char* ProfileManager::getName(int profileIndex) const {
+    return exists(profileIndex) ? names[profileIndex] : "";
+}
+
+const char* ProfileManager::addProfile(String name) {
+    name.trim();
+    name.toUpperCase();
+    if (name.length() == 0 || name.length() > PROFILE_NAME_LENGTH) {
+        return "The name needs 1 to 8 characters";
+    }
+    for (size_t i = 0; i < name.length(); ++i) {
+        const char c = name[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-')) {
+            return "Use only letters, numbers, spaces and -";
         }
-        modeState = currentProfile;
-        ::currentProfile = this->currentProfile;
-        display.startModeDisplay(modeNames[currentProfile], 1500);
     }
-    
-    loadSettingsForProfile(currentProfile);
-    Serial.printf("Manual mode %s, Profile: %s\n", manual ? "enabled" : "disabled", modeNames[modeState]);
+    int slot = -1;
+    for (int i = 0; i < MAX_PROFILES; ++i) {
+        if (name == names[i]) {
+            return "This name already exists";
+        }
+        if (slot < 0 && !exists(i)) {
+            slot = i;
+        }
+    }
+    if (slot < 0) {
+        return "No free profile, delete one first";
+    }
+
+    // Current settings as the starting point
+    if (!saveSettingsForProfile(slot) || !saveProfileName(slot, name)) {
+        return "The profile could not be saved";
+    }
+    strlcpy(names[slot], name.c_str(), sizeof(names[slot]));
+    setProfile(slot);
+    return nullptr;
 }
 
-void ProfileManager::cycleProfile() {
-    // Save current profile settings before switching
-    saveSettingsForProfile(currentProfile);
-    Serial.printf("💾 Saved settings to profile %d before switching\n", currentProfile + 1);
-    
-    // Cycle to next profile
-    switchToNextMode();
+bool ProfileManager::deleteProfile(int profileIndex) {
+    if (!exists(profileIndex) || isBuiltIn(profileIndex)) {
+        return false;
+    }
+    if (currentProfile == profileIndex) {
+        setProfile(0);
+    }
+    names[profileIndex][0] = '\0';
+    deleteProfileSettings(profileIndex);
+    Serial.printf("Profile %d deleted\n", profileIndex + 1);
+    return true;
 }
 
 int ProfileManager::getCurrentProfile() const {
@@ -149,13 +159,9 @@ int ProfileManager::getCurrentProfile() const {
 }
 
 const char* ProfileManager::getCurrentModeName() const {
-    return modeNames[modeState];
+    return names[currentProfile];
 }
 
 bool ProfileManager::isManualMode() const {
     return manualMode;
-}
-
-void ProfileManager::loadProfile(int profileIndex) {
-    loadSettingsForProfile(profileIndex);
 }

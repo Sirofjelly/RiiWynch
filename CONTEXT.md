@@ -1,11 +1,11 @@
 # RiiWynch
 
-RiiWynch controls a motorized surfboard through an engine-mounted main unit and a handheld remote.
+RiiWynch controls an engine-driven wakeboard winch through a main unit on the winch and a handheld remote.
 
 ## Language
 
 **Main Unit**:
-The engine-mounted controller responsible for the winch or motor hardware.
+The controller on the winch, responsible for the engine hardware.
 _Avoid_: Main display, receiver
 
 **Remote**:
@@ -35,3 +35,11 @@ _Avoid_: Stop packet, release event
 **Ride Supervision**:
 The Remote's ongoing signal that cruising is still intentionally active, including during the Remote Stop Delay grace period.
 _Avoid_: Keepalive, heartbeat
+
+**Pairing**:
+The permanent link between one Main Unit and one Remote, based on a shared pair ID. Both ignore packets from other pairs.
+_Avoid_: Connection, binding
+
+**Stop Cooldown**:
+The time during which the engine stop stays active after a stop or a restart of the Main Unit, and no start is accepted.
+_Avoid_: Wait time, lockout
