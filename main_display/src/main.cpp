@@ -35,6 +35,7 @@ ProfileManager& getGlobalProfileManager() {
 void handleDisplayUpdates(bool isStopped);
 
 static void setupWatchdog() {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
   esp_task_wdt_config_t wdtConfig = {
     .timeout_ms = 3000,
     .idle_core_mask = 0,
@@ -43,6 +44,9 @@ static void setupWatchdog() {
   if (esp_task_wdt_reconfigure(&wdtConfig) != ESP_OK) {
     esp_task_wdt_init(&wdtConfig);
   }
+#else
+  esp_task_wdt_init(3, true); // Arduino core 2.x: 3 s timeout, panic on expiry
+#endif
   esp_task_wdt_add(NULL);
 }
 
@@ -137,7 +141,8 @@ void loop() {
   const bool brakePressed = isBrakePressed();
   const bool isStopped = (state.getState() == StateManager::State::STOPPED);
 
-  updateRelays(isStopped);
+  // Stop button always drives the stop relay, even when no ride is running
+  updateRelays(isStopped || localStopPressed);
   updateServos(chokePressed, brakePressed);
 
   const bool disconnectedLocalOverrideActive = !loraManager.isRemoteConnected() &&
