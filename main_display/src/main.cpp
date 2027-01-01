@@ -32,7 +32,7 @@ ProfileManager& getGlobalProfileManager() {
   return profileManager;
 }
 
-void handleDisplayUpdates(bool isStopped);
+void handleDisplayUpdates(const char* stopTitle);
 
 static void setupWatchdog() {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
@@ -169,7 +169,14 @@ void loop() {
   // 6. Mode switching & OLED refresh
   profileManager.update();
   profileManager.checkModeSwitch();
-  handleDisplayUpdates(isStopped);
+  // STOP while stopped or the stop button is pressed, WAIT until the cooldown allows a start
+  const char* stopTitle = nullptr;
+  if (isStopped || localStopPressed) {
+    stopTitle = "STOP";
+  } else if (isStopRelayInCooldown()) {
+    stopTitle = "WAIT";
+  }
+  handleDisplayUpdates(stopTitle);
 
   // 7. Servo throttle control once startup ramp has handed over to MANUAL_CONTROL
   if (currentState == MANUAL_CONTROL) {
@@ -183,8 +190,9 @@ void loop() {
   delay(2);
 }
 
-void handleDisplayUpdates(bool isStopped) {
-  static bool wasStopped = false;
+// stopTitle: large STOP / WAIT text, or nullptr for the normal percentage screen
+void handleDisplayUpdates(const char* stopTitle) {
+  static const char* lastStopTitle = nullptr;
   static bool lastModeActive = false;
   static unsigned long lastDisplayRefreshTime = 0;
   static constexpr unsigned long DISPLAY_REFRESH_INTERVAL = 250;
@@ -202,20 +210,24 @@ void handleDisplayUpdates(bool isStopped) {
     lastDisplayRefreshTime = now;
   }
 
-  if (isStopped) {
-    if (!wasStopped || shouldRefreshDisplay) {
-      display.drawStopScreen(dispPct, currentRssi, currentMode, isConnected);
+  if (stopTitle != lastStopTitle) {
+    Serial.printf("[Main] Screen: %s\n", stopTitle ? stopTitle : "normal");
+  }
+
+  if (stopTitle) {
+    if (stopTitle != lastStopTitle || shouldRefreshDisplay) {
+      display.drawStopScreen(stopTitle, currentRssi, currentMode, isConnected);
     }
   } else {
     if (!modeActive && lastModeActive) {
       display.update(dispPct, currentRssi, currentMode, isConnected);
     }
-    if (state.needsDisplayUpdate() || wasStopped || shouldRefreshDisplay) {
+    if (state.needsDisplayUpdate() || lastStopTitle || shouldRefreshDisplay) {
       state.updateDisplayStep();
       display.update(dispPct, currentRssi, currentMode, isConnected);
     }
   }
 
-  wasStopped = isStopped;
+  lastStopTitle = stopTitle;
   lastModeActive = modeActive;
 }

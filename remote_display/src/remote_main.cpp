@@ -65,6 +65,10 @@ uint16_t currentRideId = 0;
 bool hasSyncedInitialSpeed = false;
 uint8_t lastSeenMainSpeedSeq = 0;
 
+// Main Unit state from its latest status reply
+static MainEngineState mainEngineState = MainEngineState::IDLE;
+static uint8_t mainFlags = 0;
+
 // Mode tracking
 static uint8_t currentModeIdx = 0;
 static const char* modeNames[4] = {"SURF", "SKIM", "SMOOTH", "MANUAL"};
@@ -106,6 +110,9 @@ static void setupWatchdog() {
 
 void onMainStatusReceived(const MainStatusPacket& status, float rssi) {
     (void)rssi;
+
+    mainEngineState = static_cast<MainEngineState>(status.engineState);
+    mainFlags = status.flags;
 
     // 1. Sync mode & Remote Stop Delay continuously from Main's authoritative status
     if (status.modeIdx < 4) {
@@ -218,21 +225,41 @@ void decPctSingle() { decPct(1); }
 // ─────────────────────────────────────────
 //              DISPLAY LOGIC
 // ─────────────────────────────────────────
+// Large title for the start screen. While the Remote is not cruising it shows what the
+// Main Unit reports, so the rider can see whether a start would be accepted.
+static const char* startScreenTitle() {
+    const auto st = stateManager.getState();
+    if (st == StateManager_remote::State::CRUISING) return "CRUISE";
+    if (!loraManager.isLinkAlive()) return "NO LINK";
+    if (mainEngineState == MainEngineState::STOPPED || (mainFlags & MainFlags::LOCAL_STOP_HELD)) return "STOP";
+    if (mainFlags & MainFlags::COOLDOWN_ACTIVE) return "WAIT";
+    if (st == StateManager_remote::State::ARMING) return "ARMING";
+    if (mainEngineState == MainEngineState::STARTING || mainEngineState == MainEngineState::RUNNING) return "RUN";
+    return "READY";
+}
+
 void drawForState() {
     switch (stateManager.getState()) {
         case StateManager_remote::State::IDLE:
         case StateManager_remote::State::ARMING:
-        case StateManager_remote::State::CRUISING:
+        case StateManager_remote::State::CRUISING: {
+            const char* title = startScreenTitle();
+            static const char* lastTitle = nullptr;
+            if (title != lastTitle) {
+                Serial.printf("[Remote] Screen: %s\n", title);
+                lastTitle = title;
+            }
             displayManager.drawStartScreen(
                 stateManager.getShownPercentage(),
                 loraManager.getCurrentRSSI(),
                 readBattery(),
-                stateManager.getState(),
+                title,
                 modeNames[currentModeIdx],
                 stopDelayActive,
                 remoteStopDelayMs
             );
             break;
+        }
         case StateManager_remote::State::MENU:
             displayManager.drawMenuScreen(stateManager.getShownPercentage());
             break;

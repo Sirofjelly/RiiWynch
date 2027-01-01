@@ -9,7 +9,7 @@ void DisplayManager_remote::begin() {
     u8g2.begin();
 }
 
-void DisplayManager_remote::drawStartScreen(int percentage, float rssi, uint16_t battery_mv, StateManager_remote::State currentState, const char* mode, bool showDelay, unsigned long delayMs) {
+void DisplayManager_remote::drawStartScreen(int percentage, float rssi, uint16_t battery_mv, const char* title, const char* mode, bool showDelay, unsigned long delayMs) {
     int safePct = constrain(percentage, 0, 100);
 
     u8g2.clearBuffer();
@@ -17,22 +17,11 @@ void DisplayManager_remote::drawStartScreen(int percentage, float rssi, uint16_t
     
     // Title
     u8g2.setFont(u8g2_font_logisoso28_tf);
-    const char* title = "STOP";
-    switch (currentState) {
-        case StateManager_remote::State::IDLE:
-            title = "STOP";
-            break;
-        case StateManager_remote::State::ARMING:
-            title = "ARMING";
-            break;
-        case StateManager_remote::State::CRUISING:
-            title = "CRUISE";
-            break;
-        case StateManager_remote::State::MENU: // Should not be drawn via this function, but handle it
-            title = "MENU";
-            break;
-    }
     int w = u8g2.getStrWidth(title);
+    if (w > 116) { // Keep long titles inside the frame
+        u8g2.setFont(u8g2_font_logisoso20_tf);
+        w = u8g2.getStrWidth(title);
+    }
     u8g2.drawStr((128 - w) / 2, 46, title);
 
     // Top status bar
