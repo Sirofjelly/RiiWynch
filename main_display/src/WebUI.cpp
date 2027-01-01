@@ -10,7 +10,10 @@
 #include "ProfileManager.h"
 
 const char* ssid = "RiiWynch";
-const char* password = "123456789";
+
+// Set after a password change; the access point restarts once the reply has been sent
+static bool wifiRestartPending = false;
+static unsigned long wifiRestartRequestedMs = 0;
 
 WebServer server(80);
 
@@ -48,6 +51,8 @@ void handleLoraStatus() {
   json += "\"rssi\":" + String(rssi <= -900.0f ? "null" : String(rssi, 1)) + ",";
   json += "\"lastRxAgeMs\":" + String(ageMs == UINT32_MAX ? -1L : static_cast<long>(ageMs)) + ",";
   json += "\"controlSource\":\"" + String(lora.getControlSourceName()) + "\",";
+  json += "\"paired\":" + String(lora.isPaired() ? "true" : "false") + ",";
+  json += "\"pairingOpen\":" + String(lora.isPairingOpen() ? "true" : "false") + ",";
   json += "\"activeRideId\":" + String(lora.getActiveRideId()) + ",";
   json += "\"txCount\":" + String(lora.getTxCount()) + ",";
   json += "\"rxCount\":" + String(lora.getRxCount()) + ",";
@@ -78,6 +83,8 @@ void handleLoraPage() {
     .kv-val { color: #00ffff; font-weight: bold; }
     .badge-ok { color: #00ff00; }
     .badge-err { color: #ff4444; }
+    .button { font-size: 2em; padding: 11px 24px; border: 2.75px solid #ff00ff; color: #00ffff; background: transparent; font-family: sans-serif; border-radius: 13px; margin: 26px 0 10px 0; cursor: pointer; }
+    .hint { font-size: 1.5em; color: #aaa; max-width: 720px; margin: 10px auto; }
     .footer { font-size: 1.2em; color: #888; text-align: center; margin-top: 50px; }
   </style>
 </head>
@@ -96,6 +103,11 @@ void handleLoraPage() {
   <div class="kv-row"><span class="kv-label">RX / TX Packets</span><span class="kv-val" id="pktCounts">--</span></div>
   <div class="kv-row"><span class="kv-label">RX Errors / TX Fails</span><span class="kv-val" id="errCounts">--</span></div>
 
+  <h3>Remote Pairing</h3>
+  <div class="kv-row"><span class="kv-label">Pairing</span><span class="kv-val" id="pairState">--</span></div>
+  <button type="button" class="button" onclick="startPairing()">Pair New Remote</button>
+  <div class="hint">Then switch the remote on while holding both of its buttons. You have 60 seconds. The old remote stops working as soon as the new one is paired.</div>
+
   <h3>Fixed Fast LoRa Profile</h3>
 )rawliteral";
 
@@ -110,6 +122,9 @@ void handleLoraPage() {
   html_content += R"rawliteral(
   <div class="footer">Mit ❤ vom Silvan</div>
   <script>
+    function startPairing() {
+      fetch('/pair', { method: 'POST' }).then(refreshStatus).catch(() => {});
+    }
     function refreshStatus() {
       fetch('/loraStatus')
         .then(r => r.json())
@@ -117,6 +132,9 @@ void handleLoraPage() {
           const link = document.getElementById('linkState');
           link.textContent = d.connected ? 'CONNECTED' : 'DISCONNECTED';
           link.className = 'kv-val ' + (d.connected ? 'badge-ok' : 'badge-err');
+          const pair = document.getElementById('pairState');
+          pair.textContent = d.pairingOpen ? 'WAITING FOR REMOTE' : (d.paired ? 'PAIRED' : 'NOT PAIRED');
+          pair.className = 'kv-val ' + (d.paired && !d.pairingOpen ? 'badge-ok' : 'badge-err');
           document.getElementById('rssi').textContent = d.rssi === null ? 'NO RSSI' : (d.rssi.toFixed(0) + ' dBm');
           document.getElementById('lastRxAge').textContent = d.lastRxAgeMs < 0 ? 'Never' : (d.lastRxAgeMs + ' ms');
           document.getElementById('ctrlSrc').textContent = d.controlSource;
@@ -133,6 +151,28 @@ void handleLoraPage() {
 </html>)rawliteral";
 
   server.send(200, "text/html", html_content);
+}
+
+void handlePair() {
+  getGlobalLoRaManager().startPairing();
+  server.send(200, "application/json", "{\"success\":true}");
+}
+
+// The password is never logged or sent back to the browser
+void handleWifiPassword() {
+  const String newPassword = server.arg("password");
+  if (!isValidWifiPassword(newPassword)) {
+    server.send(400, "application/json", "{\"success\":false}");
+    return;
+  }
+  if (!saveWifiPassword(newPassword)) {
+    server.send(500, "application/json", "{\"success\":false}");
+    return;
+  }
+  Serial.println("[WebUI] Wi-Fi password changed");
+  server.send(200, "application/json", "{\"success\":true}");
+  wifiRestartPending = true;
+  wifiRestartRequestedMs = millis();
 }
 
 void handleRoot() {
@@ -159,6 +199,9 @@ void handleRoot() {
     .form-row { display: flex; align-items: center; justify-content: flex-start; margin: 18px auto; max-width: 900px; }
     label { display: inline-block; width: 500px; text-align: right; margin-right: 40px; font-size: 2em; vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     input[type="text"] { width: 5ch; min-width: 5ch; max-width: 5ch; padding: 11px; background: transparent; border: 2.75px solid #ff00ff; color: #00ffff; font-family: sans-serif; font-size: 2em; border-radius: 13px; text-align: center; margin-left: 0; }
+    input.wifi { width: 16ch; padding: 11px; background: transparent; border: 2.75px solid #ff00ff; color: #00ffff; font-family: sans-serif; font-size: 2em; border-radius: 13px; }
+    .hint { font-size: 1.5em; color: #aaa; max-width: 900px; margin: 10px auto 20px auto; }
+    .warn { color: #ff4444; }
     .button { font-size: 2em; width: 260px; min-width: 10ch; max-width: 20ch; padding: 11px; border: 2.75px solid #ff00ff; color: #00ffff; background: transparent; font-family: sans-serif; border-radius: 13px; margin: 10px 0 26px 0; cursor: pointer; display: inline-block; white-space: nowrap; }
     .mode-row { font-size: 2em; margin: 26px auto 0 auto; display: flex; justify-content: center; align-items: center; gap: 16px; }
     .mode-btn-row { display: flex; justify-content: center; margin: 10px auto 26px auto; }
@@ -202,6 +245,21 @@ void handleRoot() {
     <button type="button" class="button" onclick="saveSettings()">Save</button>
   </form>
 
+  <h3>Wi-Fi Password</h3>
+)rawliteral";
+
+  if (loadWifiPassword() == DEFAULT_WIFI_PASSWORD) {
+    html_content += "<div class=\"hint warn\">The default password is still in use. Anyone nearby can change your settings.</div>";
+  }
+
+  html_content += R"rawliteral(
+  <form id="wifiForm" onsubmit="return false;">
+    <div class="form-row"><label>New Password:</label><input class="wifi" id="wifiPass1" type="password" maxlength="63" autocomplete="new-password"></div>
+    <div class="form-row"><label>Repeat Password:</label><input class="wifi" id="wifiPass2" type="password" maxlength="63" autocomplete="new-password"></div>
+    <div class="hint">8 to 63 characters, no umlauts. You then have to reconnect to the Wi-Fi.</div>
+    <button type="button" class="button" onclick="saveWifiPassword()">Change</button>
+  </form>
+
   <div class="footer">Mit ❤ vom Silvan</div>
 
   <script>
@@ -232,6 +290,20 @@ void handleRoot() {
       .catch(error => { showStatusMessage('Error saving settings: ' + error, false); });
       updateModeBox();
       return false;
+    }
+    function saveWifiPassword() {
+      const p1 = document.getElementById('wifiPass1').value;
+      const p2 = document.getElementById('wifiPass2').value;
+      window.scrollTo(0, 0);
+      if (p1 !== p2) { showStatusMessage('The two passwords are different', false); return; }
+      if (!/^[ -~]{8,63}$/.test(p1)) { showStatusMessage('Use 8 to 63 characters, no umlauts', false); return; }
+      fetch('/wifiPassword', { method: 'POST', body: new URLSearchParams({ password: p1 }) })
+        .then(response => response.json())
+        .then(data => {
+          if (data.success) { showStatusMessage('Password changed. Reconnect to the Wi-Fi with the new password.'); }
+          else { showStatusMessage('Password was not changed', false); }
+        })
+        .catch(error => { showStatusMessage('Error changing password: ' + error, false); });
     }
     function switchProfile() {
       fetch('/switchProfile')
@@ -476,8 +548,14 @@ void handleStats() {
   server.send(200, "text/html", html_content);
 }
 
+static void startAccessPoint() {
+  if (!WiFi.softAP(ssid, loadWifiPassword().c_str())) {
+    Serial.println("[WebUI] Failed to start the Wi-Fi access point");
+  }
+}
+
 void setupWebUI() {
-  WiFi.softAP(ssid, password);
+  startAccessPoint();
   server.on("/", handleRoot);
   server.on("/stats", handleStats);
   server.on("/resetStats", HTTP_POST, handleResetStats);
@@ -487,9 +565,18 @@ void setupWebUI() {
   server.on("/getMode", handleGetMode);
   server.on("/loraStatus", handleLoraStatus);
   server.on("/lora", handleLoraPage);
+  server.on("/pair", HTTP_POST, handlePair);
+  server.on("/wifiPassword", HTTP_POST, handleWifiPassword);
   server.begin();
 }
 
 void handleWebUI() {
   server.handleClient();
+
+  if (wifiRestartPending && millis() - wifiRestartRequestedMs >= 1000) {
+    wifiRestartPending = false;
+    WiFi.softAPdisconnect(false); // Also disconnects devices that used the old password
+    startAccessPoint();
+    Serial.println("[WebUI] Access point restarted");
+  }
 }

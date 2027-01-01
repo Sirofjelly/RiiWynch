@@ -60,6 +60,12 @@ unsigned long noButtonPressStartTime = 0;
 bool stopDelayActive = false;  // Set by the rider for one ride only
 bool delayOffNotice = false;   // Delay was dropped because the ride ended unexpectedly
 
+// Buttons are ignored until both are released. Set at power-on, while pairing and after a ride
+// was cut short, so a button that is still held can never start the engine again by itself.
+bool waitForRelease = true;
+
+unsigned long pollIntervalMs = TimingConfig::IDLE_POLL_INTERVAL_MS;
+
 bool waitingForStartAcceptance = false;
 uint16_t currentRideId = 0;
 
@@ -107,7 +113,8 @@ static void setupWatchdog() {
 
 // The Remote Stop Delay never carries over to another ride. If it was still set when the
 // ride was cut short, tell the rider that it has to be set again.
-static void dropDelayAfterAbortedRide() {
+static void handleAbortedRide() {
+    waitForRelease = true;
     if (stopDelayActive) {
         stopDelayActive = false;
         delayOffNotice = true;
@@ -162,7 +169,7 @@ void onMainStatusReceived(const MainStatusPacket& status, float rssi) {
         if (!mainAcceptedOurRide) {
             Serial.printf("CRUISING → IDLE (Main terminated ride #%u, state=%u)\n",
                           currentRideId, static_cast<unsigned>(status.engineState));
-            dropDelayAfterAbortedRide();
+            handleAbortedRide();
             stateManager.switchToIdle();
         }
     }
@@ -242,7 +249,12 @@ void decPctSingle() { decPct(1); }
 static const char* startScreenTitle() {
     const auto st = stateManager.getState();
     if (st == StateManager_remote::State::CRUISING) return "CRUISE";
-    if (!loraManager.isLinkAlive()) return "NO LINK";
+    if (loraManager.isPairing()) return "PAIR";
+    // Allow for the longer gaps between polls while idle, but report a lost link quickly otherwise
+    const unsigned long linkTimeoutMs = (pollIntervalMs == TimingConfig::IDLE_POLL_INTERVAL_MS)
+        ? TimingConfig::LINK_TIMEOUT_MS
+        : TimingConfig::RIDE_LINK_TIMEOUT_MS;
+    if (!loraManager.isLinkAlive(linkTimeoutMs)) return "NO LINK";
     if (mainEngineState == MainEngineState::STOPPED || (mainFlags & MainFlags::LOCAL_STOP_HELD)) return "STOP";
     if (mainFlags & MainFlags::COOLDOWN_ACTIVE) return "WAIT";
     if (st == StateManager_remote::State::ARMING) return "ARMING";
@@ -303,7 +315,7 @@ uint16_t readBattery() {
 // ─────────────────────────────────────────
 void setup() {
     Serial.begin(115200);
-    Serial.println("Starting Setup of Remote (Fast LoRa Poll-Response v2)...");
+    Serial.println("Starting Setup of Remote (Fast LoRa Poll-Response v3)...");
 
     pinMode(VEXT, OUTPUT);
     digitalWrite(VEXT, LOW);
@@ -320,7 +332,8 @@ void setup() {
     displayManager.begin();
     drawForState();
 
-    if (!loraManager.begin()) {
+    // Both buttons held while switching on: pair with another Main Unit
+    if (!loraManager.begin(upButton.isPressed() && downButton.isPressed())) {
         Serial.println("LoRa Manager init failed!");
     }
     loraManager.onStatusReceived(onMainStatusReceived);
@@ -346,7 +359,13 @@ void loop() {
 
     const bool anyButtonPressed = upButton.isPressed() || downButton.isPressed();
 
-    switch (stateManager.getState()) {
+    if (loraManager.isPairing()) {
+        waitForRelease = true;
+    } else if (!anyButtonPressed) {
+        waitForRelease = false;
+    }
+
+    if (!waitForRelease) switch (stateManager.getState()) {
         case StateManager_remote::State::IDLE: {
             switch (dualState) {
                 case DualPressState::IDLE_WAIT:
@@ -427,9 +446,9 @@ void loop() {
         }
 
         case StateManager_remote::State::CRUISING: {
-            if (!loraManager.isLinkAlive()) {
+            if (!loraManager.isLinkAlive(TimingConfig::RIDE_LINK_TIMEOUT_MS)) {
                 Serial.println("CRUISING → IDLE (lost Main link)");
-                dropDelayAfterAbortedRide();
+                handleAbortedRide();
                 stateManager.switchToIdle();
                 break;
             }
@@ -476,10 +495,22 @@ void loop() {
     const auto st = stateManager.getState();
     const bool desiredRun = (st == StateManager_remote::State::CRUISING) ||
                             (st == StateManager_remote::State::ARMING && waitingForStartAcceptance);
-    const bool fastPollMode = (st == StateManager_remote::State::CRUISING) ||
-                              (st == StateManager_remote::State::ARMING);
+    const bool rideActive = (st == StateManager_remote::State::CRUISING) ||
+                            (st == StateManager_remote::State::ARMING);
 
-    loraManager.update(desiredRun, currentRideId, stopDelayActive, fastPollMode);
+    // Poll slowly only when nothing has happened for a while, to save radio airtime
+    static unsigned long lastActivityMs = 0;
+    if (rideActive || anyButtonPressed) {
+        lastActivityMs = millis();
+    }
+    pollIntervalMs = TimingConfig::IDLE_POLL_INTERVAL_MS;
+    if (rideActive) {
+        pollIntervalMs = TimingConfig::ACTIVE_POLL_INTERVAL_MS;
+    } else if (millis() - lastActivityMs < TimingConfig::IDLE_DELAY_MS) {
+        pollIntervalMs = TimingConfig::RECENT_POLL_INTERVAL_MS;
+    }
+
+    loraManager.update(desiredRun, currentRideId, stopDelayActive, pollIntervalMs);
 
     stateManager.updateShownPercentage(Config::SMOOTH_STEP, Config::SMOOTH_UPDATE_MS);
 

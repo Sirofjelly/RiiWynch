@@ -1,5 +1,6 @@
 #include "LoRaManager.h"
 #include "Settings.h"
+#include "MessageParser.h"
 #include <Arduino.h>
 
 using namespace RiiWynch::Protocol;
@@ -8,6 +9,13 @@ LoRaManager::LoRaManager(StateManager& stateMgr, ProfileManager& profileMgr)
     : _state(stateMgr), _profile(profileMgr) {}
 
 bool LoRaManager::begin() {
+    _pairId = loadPairId();
+    if (isPaired()) {
+        Serial.printf("[Main LoRa] Paired, ID 0x%04X\n", _pairId);
+    } else {
+        startPairing(); // Stays open until the first Remote is paired
+    }
+
     bool ok = _transceiver.begin(
         RadioConfig::FREQUENCY_MHZ,
         RadioConfig::TX_POWER_DBM,
@@ -19,6 +27,48 @@ bool LoRaManager::begin() {
         Serial.println("[Main LoRa] Init failed — check SX1262 hardware connections");
     }
     return ok;
+}
+
+void LoRaManager::startPairing() {
+    _pendingPairId = NO_PAIR_ID;
+    _pendingToken = 0;
+    _pairingOpen = true;
+    _pairingEndsMs = millis() + TimingConfig::PAIR_WINDOW_MS;
+    Serial.println("[Main LoRa] Pairing open");
+}
+
+void LoRaManager::handlePairRequest(const PairPacket& request) {
+    if (!_pairingOpen || _state.getState() != StateManager::State::IDLE) {
+        return;
+    }
+    // Repeated requests from one Remote get the same ID, another Remote gets a new one
+    if (_pendingPairId == NO_PAIR_ID || request.token != _pendingToken) {
+        do {
+            _pendingPairId = static_cast<uint16_t>(esp_random());
+        } while (_pendingPairId == NO_PAIR_ID || _pendingPairId == _pairId);
+        _pendingToken = request.token;
+    }
+
+    PairPacket reply{};
+    reply.token = request.token;
+    reply.pairId = _pendingPairId;
+    _transceiver.sendPair(reply, PacketKind::PAIR_REPLY);
+    Serial.printf("[Main LoRa] Pair ID 0x%04X sent to remote 0x%04X\n", _pendingPairId, _pendingToken);
+
+    const unsigned long confirmBy = millis() + TimingConfig::PAIR_CONFIRM_MS;
+    if (static_cast<long>(confirmBy - _pairingEndsMs) > 0) {
+        _pairingEndsMs = confirmBy;
+    }
+}
+
+// The Remote polled with the new ID, so it has stored it
+void LoRaManager::confirmPairing() {
+    _pairId = _pendingPairId;
+    _pendingPairId = NO_PAIR_ID;
+    _pendingToken = 0;
+    _pairingOpen = false;
+    Serial.printf("[Main LoRa] Paired, ID 0x%04X%s\n", _pairId,
+                  savePairId(_pairId) ? "" : " (could not be saved)");
 }
 
 bool LoRaManager::isRemoteConnected() const {
@@ -63,10 +113,33 @@ void LoRaManager::onLocalStop() {
 }
 
 void LoRaManager::pollAndRespond(bool localStopHeld, bool cooldownActive, bool startupRamping) {
-    RemotePollPacket poll{};
-    if (_transceiver.receivePoll(poll)) {
-        handleRemotePoll(poll, localStopHeld, cooldownActive, startupRamping);
-        sendStatusReply(poll.seq, localStopHeld, cooldownActive, startupRamping);
+    uint8_t buffer[sizeof(RemotePollPacket)];
+    const size_t len = _transceiver.receive(buffer, sizeof(buffer));
+    if (len > 0) {
+        RemotePollPacket poll{};
+        PairPacket request{};
+        bool validPoll = MessageParser::deserializePoll(buffer, len, _pairId, poll);
+        if (!validPoll && _pairingOpen && _state.getState() == StateManager::State::IDLE &&
+            MessageParser::deserializePoll(buffer, len, _pendingPairId, poll)) {
+            confirmPairing();
+            validPoll = true;
+        }
+
+        if (validPoll) {
+            _transceiver.markValidRx();
+            handleRemotePoll(poll, localStopHeld, cooldownActive, startupRamping);
+            sendStatusReply(poll.seq, localStopHeld, cooldownActive, startupRamping);
+        } else if (MessageParser::deserializePair(buffer, len, PacketKind::PAIR_REQUEST, request)) {
+            handlePairRequest(request);
+        } else {
+            _transceiver.markInvalidRx(); // Damaged, or from another pair
+        }
+    }
+
+    if (_pairingOpen && isPaired() && static_cast<long>(millis() - _pairingEndsMs) >= 0) {
+        _pairingOpen = false;
+        _pendingPairId = NO_PAIR_ID;
+        Serial.println("[Main LoRa] Pairing closed, existing pairing kept");
     }
 
     // Fast fail-safe: cut engine immediately if active remote ride stops receiving RUN polls
@@ -192,5 +265,5 @@ void LoRaManager::sendStatusReply(uint16_t ackSeq,
     if (startupRamping) flags |= MainFlags::STARTUP_RAMPING;
     reply.flags = flags;
 
-    _transceiver.sendStatus(reply);
+    _transceiver.sendStatus(reply, _pairId);
 }

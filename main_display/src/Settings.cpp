@@ -209,6 +209,60 @@ void saveGlobalSettings() {
     }
 }
 
+uint16_t loadPairId() {
+    if (!preferences.begin("riiwynch", false)) {
+        Serial.println("⚠️ Failed to initialize Preferences for pairing");
+        return 0;
+    }
+    uint16_t pairId = preferences.getUShort("pair_id", 0);
+    preferences.end();
+    return pairId;
+}
+
+bool savePairId(uint16_t pairId) {
+    if (!preferences.begin("riiwynch", false)) {
+        Serial.println("⚠️ Failed to initialize Preferences for pairing");
+        return false;
+    }
+    bool ok = preferences.putUShort("pair_id", pairId) > 0;
+    preferences.end();
+    return ok;
+}
+
+const char* const DEFAULT_WIFI_PASSWORD = "123456789";
+
+bool isValidWifiPassword(const String& password) {
+    if (password.length() < 8 || password.length() > 63) {
+        return false;
+    }
+    for (size_t i = 0; i < password.length(); ++i) {
+        if (password[i] < 32 || password[i] > 126) {
+            return false;
+        }
+    }
+    return true;
+}
+
+String loadWifiPassword() {
+    String password;
+    if (preferences.begin("riiwynch", false)) {
+        if (preferences.isKey("wifi_pass")) {
+            password = preferences.getString("wifi_pass", "");
+        }
+        preferences.end();
+    }
+    return isValidWifiPassword(password) ? password : String(DEFAULT_WIFI_PASSWORD);
+}
+
+bool saveWifiPassword(const String& password) {
+    if (!isValidWifiPassword(password) || !preferences.begin("riiwynch", false)) {
+        return false;
+    }
+    bool ok = preferences.putString("wifi_pass", password) > 0;
+    preferences.end();
+    return ok;
+}
+
 void loadStats() {
     if (!preferences.begin("riiwynch", false)) {
         Serial.println("⚠️ Failed to initialize Preferences for stats");

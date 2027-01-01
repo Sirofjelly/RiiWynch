@@ -17,7 +17,11 @@ public:
   // Draw a large status title (STOP / WAIT) with mode and link state
   void drawStopScreen(const char* title, float rssi, const char* mode, bool isConnected);
 
+  // Show PAIRING instead of the link state while a new Remote can be paired
+  void setPairingOpen(bool open) { _pairingOpen = open; }
+
 private:
+  bool _pairingOpen = false;
   U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2;
   
   // Mode display protection state

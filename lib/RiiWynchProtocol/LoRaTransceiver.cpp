@@ -102,9 +102,9 @@ bool LoRaTransceiver::transmitRaw(const uint8_t* buffer, size_t len) {
     return true;
 }
 
-bool LoRaTransceiver::receiveRaw(uint8_t* buffer, size_t expectedLen, float& outRssi) {
+size_t LoRaTransceiver::receive(uint8_t* buffer, size_t bufferSize) {
     if (!_initialized || !_packetReady) {
-        return false;
+        return 0;
     }
 
     _packetReady = false;
@@ -113,12 +113,12 @@ bool LoRaTransceiver::receiveRaw(uint8_t* buffer, size_t expectedLen, float& out
     size_t packetLen = _radio.getPacketLength();
     bool ok = false;
 
-    if (packetLen != expectedLen) {
+    if (packetLen == 0 || packetLen > bufferSize) {
         _rxErrors++;
     } else {
         int state = _radio.readData(buffer, packetLen);
         if (state == RADIOLIB_ERR_NONE) {
-            outRssi = _radio.getRSSI();
+            _packetRssi = _radio.getRSSI();
             ok = true;
         } else {
             _rxErrors++;
@@ -130,56 +130,34 @@ bool LoRaTransceiver::receiveRaw(uint8_t* buffer, size_t expectedLen, float& out
 
     _radio.setDio1Action(onReceive);
     _radio.startReceive();
-    return ok;
+    return ok ? packetLen : 0;
 }
 
-void LoRaTransceiver::recordValidRx(float packetRssi) {
-    if (packetRssi > -200.0f && packetRssi < 50.0f) {
-        _lastRSSI = packetRssi;
+void LoRaTransceiver::markValidRx() {
+    if (_packetRssi > -200.0f && _packetRssi < 50.0f) {
+        _lastRSSI = _packetRssi;
     }
     _lastRxTimeMs = millis();
     _hasReceivedPacket = true;
     _rxCount++;
 }
 
-bool LoRaTransceiver::sendPoll(RiiWynch::Protocol::RemotePollPacket& pkt) {
-    uint8_t buffer[sizeof(RiiWynch::Protocol::RemotePollPacket)];
-    size_t len = RiiWynch::Protocol::MessageParser::serializePoll(pkt, buffer, sizeof(buffer));
+bool LoRaTransceiver::sendPoll(RiiWynch::Protocol::RemotePollPacket& pkt, uint16_t pairId) {
+    uint8_t buffer[sizeof(pkt)];
+    size_t len = RiiWynch::Protocol::MessageParser::serializePoll(pkt, pairId, buffer, sizeof(buffer));
     return (len > 0) && transmitRaw(buffer, len);
 }
 
-bool LoRaTransceiver::receivePoll(RiiWynch::Protocol::RemotePollPacket& pkt) {
-    uint8_t buffer[sizeof(RiiWynch::Protocol::RemotePollPacket)];
-    float packetRssi = -999.0f;
-    if (!receiveRaw(buffer, sizeof(buffer), packetRssi)) {
-        return false;
-    }
-    if (!RiiWynch::Protocol::MessageParser::deserializePoll(buffer, sizeof(buffer), pkt)) {
-        _rxErrors++;
-        return false;
-    }
-    recordValidRx(packetRssi);
-    return true;
-}
-
-bool LoRaTransceiver::sendStatus(RiiWynch::Protocol::MainStatusPacket& pkt) {
-    uint8_t buffer[sizeof(RiiWynch::Protocol::MainStatusPacket)];
-    size_t len = RiiWynch::Protocol::MessageParser::serializeStatus(pkt, buffer, sizeof(buffer));
+bool LoRaTransceiver::sendStatus(RiiWynch::Protocol::MainStatusPacket& pkt, uint16_t pairId) {
+    uint8_t buffer[sizeof(pkt)];
+    size_t len = RiiWynch::Protocol::MessageParser::serializeStatus(pkt, pairId, buffer, sizeof(buffer));
     return (len > 0) && transmitRaw(buffer, len);
 }
 
-bool LoRaTransceiver::receiveStatus(RiiWynch::Protocol::MainStatusPacket& pkt) {
-    uint8_t buffer[sizeof(RiiWynch::Protocol::MainStatusPacket)];
-    float packetRssi = -999.0f;
-    if (!receiveRaw(buffer, sizeof(buffer), packetRssi)) {
-        return false;
-    }
-    if (!RiiWynch::Protocol::MessageParser::deserializeStatus(buffer, sizeof(buffer), pkt)) {
-        _rxErrors++;
-        return false;
-    }
-    recordValidRx(packetRssi);
-    return true;
+bool LoRaTransceiver::sendPair(RiiWynch::Protocol::PairPacket& pkt, RiiWynch::Protocol::PacketKind kind) {
+    uint8_t buffer[sizeof(pkt)];
+    size_t len = RiiWynch::Protocol::MessageParser::serializePair(pkt, kind, buffer, sizeof(buffer));
+    return (len > 0) && transmitRaw(buffer, len);
 }
 
 bool LoRaTransceiver::isRSSIStale() const {

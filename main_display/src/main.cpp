@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <esp_task_wdt.h>
+#include <esp_system.h>
 #include "Buttons.h"
 #include "Relays.h"
 #include "Servos.h"
@@ -50,9 +51,28 @@ static void setupWatchdog() {
   esp_task_wdt_add(NULL);
 }
 
+// Up + Down held for 3 s while switching on: back to the default Wi-Fi password
+static bool resetWifiPasswordIfRequested() {
+  static constexpr unsigned long HOLD_MS = 3000;
+  const unsigned long start = millis();
+  while (upButton.isPressed() && downButton.isPressed()) {
+    if (millis() - start >= HOLD_MS) {
+      const bool ok = saveWifiPassword(DEFAULT_WIFI_PASSWORD);
+      Serial.println(ok ? "[Main] Wi-Fi password reset to default" : "[Main] Wi-Fi password reset failed");
+      return ok;
+    }
+    upButton.update();
+    downButton.update();
+    delay(5);
+  }
+  return false;
+}
+
 void setup() {
   Serial.begin(115200);
-  Serial.println("Starting Setup (Fast LoRa Poll-Response v2)...");
+  setupRelays(); // First: stops an engine left running by a restart during a ride
+  Serial.printf("Starting Setup (Fast LoRa Poll-Response v%u), reset reason %d...\n",
+                RiiWynch::Protocol::PROTOCOL_VERSION, static_cast<int>(esp_reset_reason()));
 
   upButton.onPress([&]() {
     if (!profileManager.isInModeSwitchState()) {
@@ -79,9 +99,9 @@ void setup() {
   upButton.begin();
   downButton.begin();
   setupButtons();
-  setupRelays();
   setupServos();
   setupStartup();
+  const bool wifiReset = resetWifiPasswordIfRequested();
   setupWebUI();
   display.begin();
 
@@ -93,6 +113,10 @@ void setup() {
                  loraManager.getCurrentRSSI(),
                  profileManager.getCurrentModeName(),
                  loraManager.isRemoteConnected());
+
+  if (wifiReset) {
+    display.startModeDisplay("WIFI RST", 3000);
+  }
 
   if (!loraManager.begin()) {
     Serial.println("Failed to initialize LoRa Manager!");
@@ -197,6 +221,7 @@ void handleDisplayUpdates(const char* stopTitle) {
   static unsigned long lastDisplayRefreshTime = 0;
   static constexpr unsigned long DISPLAY_REFRESH_INTERVAL = 250;
 
+  display.setPairingOpen(loraManager.isPairingOpen());
   const bool modeActive = display.isModeDisplayActive();
   const int dispPct = state.getDisplayedPercentage();
   const char* currentMode = profileManager.getCurrentModeName();

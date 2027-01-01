@@ -18,22 +18,35 @@ struct RadioConfig {
 
 // Poll-Response timing & fail-safe parameters
 struct TimingConfig {
-    static constexpr unsigned long IDLE_POLL_INTERVAL_MS    = 250;  // 4 Hz while idle/menu (~8.2% duty cycle)
+    static constexpr unsigned long IDLE_POLL_INTERVAL_MS    = 500;  // After IDLE_DELAY_MS without a ride or button press (~5% duty cycle)
+    static constexpr unsigned long RECENT_POLL_INTERVAL_MS  = 250;  // Until then, e.g. right after a ride
+    static constexpr unsigned long IDLE_DELAY_MS            = 5000; // Longer than the stop burst and the default cooldown
     static constexpr unsigned long ACTIVE_POLL_INTERVAL_MS  = 120;  // ~8.3 Hz while arming/cruising
     static constexpr unsigned long STOP_BURST_INTERVAL_MS   = 50;   // Fast follow-up polls on release/stop
     static constexpr uint8_t       STOP_BURST_COUNT         = 3;    // Immediate stop + 2 rapid confirmations
     static constexpr unsigned long START_ACCEPT_TIMEOUT_MS  = 1200; // Max time Remote waits for Start Acceptance
     static constexpr unsigned long REMOTE_RUN_FAILSAFE_MS   = 600;  // Main cuts engine if no RUN poll for 600 ms
-    static constexpr unsigned long LINK_TIMEOUT_MS          = 1000; // Link status / RSSI expiry threshold
+    static constexpr unsigned long LINK_TIMEOUT_MS          = 2000; // Link status / RSSI display, allows 3 lost idle polls
+    static constexpr unsigned long RIDE_LINK_TIMEOUT_MS     = 1000; // Remote ends its ride, and shows NO LINK during and after one
+    static constexpr unsigned long PAIR_REQUEST_INTERVAL_MS = 500;
+    static constexpr unsigned long PAIR_WINDOW_MS           = 60000; // Pairing ends after this if a pairing already exists
+    static constexpr unsigned long PAIR_CONFIRM_MS          = 2000;  // Time the Remote has to confirm a new pair ID
 };
 
 static constexpr uint8_t MAGIC_BYTE       = 0x52; // 'R'
-static constexpr uint8_t PROTOCOL_VERSION = 2;
+static constexpr uint8_t PROTOCOL_VERSION = 3;
 
 enum class PacketKind : uint8_t {
     REMOTE_POLL = 1,
-    MAIN_STATUS = 2
+    MAIN_STATUS = 2,
+    PAIR_REQUEST = 3, // Remote -> Main, only while the Remote is pairing
+    PAIR_REPLY   = 4  // Main -> Remote, only while the Main Unit's pairing window is open
 };
+
+// Each Main Unit / Remote pair shares a random non-zero 16-bit pair ID. It is not sent in
+// polls and replies: it seeds their CRC, so packets from another pair fail the CRC check
+// without adding airtime. This prevents mix-ups between winches, it is not encryption.
+static constexpr uint16_t NO_PAIR_ID = 0;
 
 enum class MainEngineState : uint8_t {
     IDLE     = 0,
@@ -85,10 +98,21 @@ struct MainStatusPacket {
     uint16_t stopDelayMs;  // Configured Remote Stop Delay (0-30000 ms)
     uint16_t crc16;        // CRC-16/CCITT-FALSE over preceding bytes
 };
+
+// Exchanged only while pairing, with an unseeded CRC. 9 bytes total.
+struct PairPacket {
+    uint8_t  magic;
+    uint8_t  version;
+    uint8_t  kind;    // PAIR_REQUEST or PAIR_REPLY
+    uint16_t token;   // Remote's session ID, so a reply reaches only the Remote that asked
+    uint16_t pairId;  // New pair ID in PAIR_REPLY, NO_PAIR_ID in PAIR_REQUEST
+    uint16_t crc16;
+};
 #pragma pack(pop)
 
 static_assert(sizeof(RemotePollPacket) == 14, "RemotePollPacket must be 14 bytes");
 static_assert(sizeof(MainStatusPacket) == 17, "MainStatusPacket must be 17 bytes");
+static_assert(sizeof(PairPacket) == 9, "PairPacket must be 9 bytes");
 
 } // namespace Protocol
 } // namespace RiiWynch

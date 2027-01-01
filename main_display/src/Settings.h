@@ -20,6 +20,16 @@ void saveSettingsForProfile(int profile);
 void loadGlobalSettings();
 void saveGlobalSettings();
 
+// Pair ID shared with the paired Remote, 0 if this Main Unit was never paired
+uint16_t loadPairId();
+bool savePairId(uint16_t pairId);
+
+// Wi-Fi access point password. WPA2 needs 8 to 63 printable ASCII characters.
+extern const char* const DEFAULT_WIFI_PASSWORD;
+String loadWifiPassword();
+bool isValidWifiPassword(const String& password);
+bool saveWifiPassword(const String& password);
+
 // Declare statistics functions
 void loadStats();
 void saveStats();
