@@ -121,7 +121,7 @@ bool DisplayManager::isModeDisplayActive() {
 // ─────────────────────────────────────────
 //             STOP SCREEN
 // ─────────────────────────────────────────
-void DisplayManager::drawStopScreen(int percentage, float rssi, const char* mode, bool isConnected) {
+void DisplayManager::drawStopScreen(const char* title, float rssi, const char* mode, bool isConnected) {
   // If a mode label is currently shown, do not override it
   if (_modeDisplayActive) {
     return;
@@ -130,8 +130,7 @@ void DisplayManager::drawStopScreen(int percentage, float rssi, const char* mode
   u8g2.clearBuffer();
   RiiWynch::UI::drawFrame(u8g2);
 
-  // Keep the stop screen simple: show STOP, and use the status area for link state.
-  const char* title = "STOP";
+  // Keep the stop screen simple: show the title, and use the status area for link state.
   u8g2.setFont(u8g2_font_logisoso28_tf);
   int16_t titleWidth = u8g2.getStrWidth(title);
   u8g2.drawStr((128 - titleWidth) / 2, 46, title);

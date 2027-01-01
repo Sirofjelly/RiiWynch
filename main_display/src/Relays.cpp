@@ -16,20 +16,28 @@ void setupRelays() {
   digitalWrite(STOP_RELAY_PIN, LOW);
 }
 
-void updateRelays(bool stopPressed) {
-  if (stopPressed) {
-    digitalWrite(STOP_RELAY_PIN, HIGH);
+// The cooldown runs once per stop, counted from the moment the ride stopped. Holding the
+// stop button keeps restarting it, so it then counts from the release.
+void updateRelays(bool isStopped, unsigned long stoppedSince, bool stopButtonHeld) {
+  static bool wasStopped = false;
+  static bool relayOn = false;
+
+  if (stopButtonHeld) {
     stopCooldownStart = millis();
     stopCooldownActive = true;
-  } else if (stopCooldownActive) {
-    if (millis() - stopCooldownStart >= stopCooldownDuration) {
-      stopCooldownActive = false;
-      digitalWrite(STOP_RELAY_PIN, LOW);
-    } else {
-      digitalWrite(STOP_RELAY_PIN, HIGH);
-    }
-  } else {
-    digitalWrite(STOP_RELAY_PIN, LOW);
+  } else if (isStopped && !wasStopped) {
+    stopCooldownStart = stoppedSince;
+    stopCooldownActive = true;
+  } else if (stopCooldownActive && millis() - stopCooldownStart >= stopCooldownDuration) {
+    stopCooldownActive = false;
+  }
+  wasStopped = isStopped;
+
+  const bool energize = stopButtonHeld || isStopped || stopCooldownActive;
+  digitalWrite(STOP_RELAY_PIN, energize ? HIGH : LOW);
+  if (energize != relayOn) {
+    Serial.printf("[Main] Stop relay %s\n", energize ? "ON" : "OFF");
+    relayOn = energize;
   }
 }
 

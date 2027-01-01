@@ -17,6 +17,10 @@ StateManager::State StateManager::getState() const {
     return currentState;
 }
 
+unsigned long StateManager::getStateEnterTime() const {
+    return stateEnterTime;
+}
+
 void StateManager::update() {
     // Handle timeout for remote/failsafe stops
     if (currentState == State::STOPPED && hasTimeout) {

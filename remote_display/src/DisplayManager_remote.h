@@ -8,7 +8,7 @@ public:
     
     void begin();
     
-    void drawStartScreen(int percentage, float rssi, uint16_t battery_mv, StateManager_remote::State currentState, const char* mode, bool showDelay = false, unsigned long delayMs = 1000);
+    void drawStartScreen(int percentage, float rssi, uint16_t battery_mv, const char* title, const char* mode, bool showDelay = false, unsigned long delayMs = 1000, bool showDelayOff = false);
     void drawMenuScreen(int percentage);
     
 private:
