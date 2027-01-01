@@ -69,7 +69,7 @@ Keep ESP32Servo at 3.0.6: version 6.0.0 sends the choke signal to the gas servo.
 A Main Unit only obeys the Remote it is paired with, so several winches can be used near each other.
 
 - **First time:** switch on both units. They pair by themselves within a few seconds. Set up one winch at a time.
-- **New Remote:** open the LoRa page of the web interface and press *Pair New Remote*. Within 60 seconds, switch on the Remote while holding both of its buttons until it shows `PAIR`. The old Remote stops working once the new one is paired.
+- **New Remote:** open the *Remote* tab of the web interface and press *Pair new remote*. Within 60 seconds, switch on the Remote while holding both of its buttons until it shows `PAIR`. The old Remote stops working once the new one is paired.
 
 The pairing survives restarts. It prevents mix-ups, but it is not encryption and does not protect against a deliberate attack. All units share one radio channel, so a second winch nearby can still cause lost packets.
 
@@ -102,10 +102,10 @@ After a ride was cut short, release both buttons before starting again.
 
 - **Start / Stop**: start and stop locally. Stop always has priority.
 - **Up / Down**: change the speed.
-- **Up + Down for 1 second**: next mode (SURF, SKIM, SMOOTH, MANUAL). The Main Unit always starts in SURF.
+- **Up + Down for 1 second**: next mode (SURF, SKIM, SMOOTH, MANUAL, then your own profiles). The Main Unit always starts in SURF.
 - **Choke / Brake**: move the servo while pressed.
 
-In SURF, SKIM and SMOOTH the throttle follows a start ramp, with its own settings for each mode. MANUAL goes straight to the set speed after the starter.
+In SURF, SKIM, SMOOTH and your own profiles the throttle follows a start ramp, with its own settings for each mode. MANUAL goes straight to the set speed after the starter.
 
 **A ride started at the Main Unit does not depend on the Remote.** Releasing the Remote's buttons or losing its signal does not stop it. Stop it at the Main Unit.
 
@@ -113,9 +113,16 @@ In SURF, SKIM and SMOOTH the throttle follows a start ramp, with its own setting
 
 Connect to the Wi-Fi network `RiiWynch` (default password `123456789`) and open <http://192.168.4.1>.
 
-- **Settings**: start ramp, servo angles, stop cooldown, hands-free delay and **Wi-Fi password**. Change the default password, because anyone on this Wi-Fi can change the engine settings.
-- **LoRa**: signal, packet counters and pairing.
-- **Stats**: number of starts and running time.
+- **Home**: state, profile, set speed, Remote battery, signal and the last ride.
+- **Profiles**: start ramp with a live curve, separately for each profile.
+- **Engine**: starter time, stop cooldown and servo angles, the same for all profiles.
+- **Remote**: hands-free delay, connection and pairing.
+- **Stats**: starts, running time and the last 20 rides with length, end, weakest signal and Remote battery.
+- **Wi-Fi**: password. Change the default one, because anyone on this Wi-Fi can change the engine settings.
+
+Times are entered in seconds. Changed fields are highlighted until you press *Save*.
+
+**Your own profiles:** choose the profile you want to copy in the *Profiles* tab, enter a name under *New profile* and press *Add*. You can add up to 6, with names of up to 8 characters. The four built-in ones cannot be deleted.
 
 The web interface does not respond while the engine is running.
 
@@ -133,7 +140,7 @@ The web interface does not respond while the engine is running.
 | Firmware hangs for 3 seconds | Restart, and so an engine stop |
 | Button still held after a ride was cut short | No new start until both buttons are released |
 
-The stop cooldown is 3 seconds by default. Make sure that this is long enough to bring your engine to a halt.
+The stop cooldown is 3 seconds by default and applies to all profiles (*Engine* tab). Make sure that this is long enough to bring your engine to a halt.
 
 ## Radio
 

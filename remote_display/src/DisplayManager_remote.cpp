@@ -55,7 +55,9 @@ void DisplayManager_remote::drawStartScreen(int percentage, float rssi, uint16_t
     // Delay indicator (bottom right, clear of bottom-left mode label)
     if (showDelay) {
         char delayText[20];
-        if (delayMs >= 1000) {
+        if (delayMs >= 10000) { // Shorter text, so it does not touch a long mode name
+            snprintf(delayText, sizeof(delayText), "%lus Delay", delayMs / 1000);
+        } else if (delayMs >= 1000) {
             snprintf(delayText, sizeof(delayText), "%.1fs Delay", delayMs / 1000.0f);
         } else {
             snprintf(delayText, sizeof(delayText), "%lums Delay", delayMs);

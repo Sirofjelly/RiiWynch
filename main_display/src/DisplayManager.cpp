@@ -99,6 +99,10 @@ void DisplayManager::startModeDisplay(const char* modeText, unsigned long displa
   RiiWynch::UI::drawFrame(u8g2);
   u8g2.setFont(u8g2_font_helvB18_tf); // Medium font for mode labels
   int16_t width = u8g2.getStrWidth(_modeDisplayText);
+  if (width > 116) { // Keep long profile names inside the frame
+    u8g2.setFont(u8g2_font_helvB14_tf);
+    width = u8g2.getStrWidth(_modeDisplayText);
+  }
   u8g2.drawStr((128 - width) / 2, 44, _modeDisplayText);
   u8g2.sendBuffer();
 }

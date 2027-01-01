@@ -78,7 +78,34 @@ static uint8_t mainFlags = 0;
 
 // Mode tracking
 static uint8_t currentModeIdx = 0;
-static const char* modeNames[4] = {"SURF", "SKIM", "SMOOTH", "MANUAL"};
+static const char* const builtInNames[BUILT_IN_PROFILES] = {"SURF", "SKIM", "SMOOTH", "MANUAL"};
+
+// Name of a profile added by the rider, received in parts
+static char customName[PROFILE_NAME_LENGTH + 1] = {};
+static uint8_t customNameParts = 0; // One bit per part received
+
+static const char* currentModeName() {
+    if (currentModeIdx < BUILT_IN_PROFILES) return builtInNames[currentModeIdx];
+    return customNameParts == (1 << NAME_PARTS) - 1 ? customName : "...";
+}
+
+static void updateMode(const MainStatusPacket& status) {
+    static bool nameLogged = false;
+    if (status.modeIdx != currentModeIdx) {
+        currentModeIdx = status.modeIdx;
+        customNameParts = 0;
+        nameLogged = false;
+    }
+    if (currentModeIdx >= BUILT_IN_PROFILES) {
+        const uint8_t part = status.ackSeq % NAME_PARTS;
+        memcpy(customName + part * NAME_CHARS_PER_STATUS, status.namePart, NAME_CHARS_PER_STATUS);
+        customNameParts |= 1 << part;
+    }
+    if (!nameLogged && strcmp(currentModeName(), "...") != 0) {
+        Serial.printf("[Remote] Mode: %s\n", currentModeName());
+        nameLogged = true;
+    }
+}
 
 // Dual-button gesture FSM
 enum class DualPressState { IDLE_WAIT, FIRST_DOWN, BOTH_DOWN };
@@ -133,9 +160,7 @@ void onMainStatusReceived(const MainStatusPacket& status, float rssi) {
     mainFlags = status.flags;
 
     // 1. Sync mode & Remote Stop Delay continuously from Main's authoritative status
-    if (status.modeIdx < 4) {
-        currentModeIdx = status.modeIdx;
-    }
+    updateMode(status);
     applyReceivedRemoteSettings(status.stopDelayMs);
 
     // 2. Sync target speed from Main whenever not editing in MENU or waiting for our own speed commit
@@ -278,7 +303,7 @@ void drawForState() {
                 loraManager.getCurrentRSSI(),
                 readBattery(),
                 title,
-                modeNames[currentModeIdx],
+                currentModeName(),
                 stopDelayActive,
                 remoteStopDelayMs,
                 delayOffNotice
@@ -307,7 +332,9 @@ uint16_t readBattery() {
     float percentage = constrain((voltage - MIN_VOLTAGE) / (MAX_VOLTAGE - MIN_VOLTAGE) * 100.0f, 0.0f, 100.0f);
 
     Serial.printf("[BAT] raw=%d, volt=%.3fV, pct=%.1f%%\n", raw, voltage, percentage);
-    return static_cast<uint16_t>(voltage * 1000.0f);
+    const uint16_t batteryMv = static_cast<uint16_t>(voltage * 1000.0f);
+    loraManager.setBatteryMv(batteryMv); // Sent to the Main Unit with every poll
+    return batteryMv;
 }
 
 // ─────────────────────────────────────────

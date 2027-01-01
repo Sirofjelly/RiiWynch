@@ -11,6 +11,7 @@
 #include "Settings.h"
 #include "LoRaManager.h"
 #include "ProfileManager.h"
+#include "RideLog.h"
 #include "Button.h"
 
 // Component instances
@@ -107,6 +108,7 @@ void setup() {
 
   loadGlobalSettings();
   loadStats();
+  loadRideLog();
   profileManager.begin();
 
   display.update(state.getDisplayedPercentage(),
@@ -184,6 +186,8 @@ void loop() {
                             (localStartPressed || loraManager.isRemoteRideActive());
   const bool stopTrigger = localStopPressed || isStopped;
   updateStartup(startTrigger, stopTrigger, disconnectedLocalOverrideActive);
+
+  saveRideLogIfNeeded();
 
   // 5. Pause WebUI HTTP handling during active pulls so WiFi/NVS never adds control latency
   if (state.getState() != StateManager::State::RUNNING) {

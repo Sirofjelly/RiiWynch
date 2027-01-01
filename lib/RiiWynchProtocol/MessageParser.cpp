@@ -75,7 +75,7 @@ bool MessageParser::deserializeStatus(const uint8_t* buffer, size_t bufferSize, 
         pkt.version != PROTOCOL_VERSION ||
         pkt.kind != static_cast<uint8_t>(PacketKind::MAIN_STATUS) ||
         pkt.engineState > static_cast<uint8_t>(MainEngineState::STOPPED) ||
-        pkt.modeIdx >= 4) {
+        pkt.modeIdx >= MAX_PROFILES) {
         return false;
     }
 

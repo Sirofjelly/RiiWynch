@@ -6,19 +6,23 @@ void loadSettings();
 void saveSettings();
 
 // Declare global variables for profile management
-// 0: SURF, 1: SKIM, 2: SMOOTH, 3: MANUAL
+// 0: SURF, 1: SKIM, 2: SMOOTH, 3: MANUAL, 4 and up: added by the rider
 extern int currentProfile;
-extern const int totalProfiles;
 
 // Declare the function to load settings for a specific profile
 void loadSettingsForProfile(int profile);
 
 // Declare the function to save settings for a specific profile
-void saveSettingsForProfile(int profile);
+bool saveSettingsForProfile(int profile);
 
-// Declare global settings functions (non-profile specific)
+// Names of the profiles added by the rider, empty if the slot is free
+String loadProfileName(int profile);
+bool saveProfileName(int profile, const String& name);
+void deleteProfileSettings(int profile);
+
+// Global settings, the same for all profiles: starter time, stop cooldown, servo angles, remote stop delay
 void loadGlobalSettings();
-void saveGlobalSettings();
+bool saveGlobalSettings();
 
 // Pair ID shared with the paired Remote, 0 if this Main Unit was never paired
 uint16_t loadPairId();
@@ -29,6 +33,7 @@ extern const char* const DEFAULT_WIFI_PASSWORD;
 String loadWifiPassword();
 bool isValidWifiPassword(const String& password);
 bool saveWifiPassword(const String& password);
+bool usesDefaultWifiPassword();
 
 // Declare statistics functions
 void loadStats();

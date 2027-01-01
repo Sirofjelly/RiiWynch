@@ -36,6 +36,9 @@ public:
     const char* getControlSourceName() const;
     uint16_t getActiveRideId() const { return _activeRideId; }
 
+    // Battery voltage reported by the Remote, 0 while there is no link
+    uint16_t getRemoteBatteryMv() const { return isRemoteConnected() ? _remoteBatteryMv : 0; }
+
     float getCurrentRSSI() const { return _transceiver.getCurrentRSSI(); }
     unsigned long getLastRxAgeMs() const { return _transceiver.getLastRxAgeMs(); }
     uint32_t getTxCount() const { return _transceiver.getTxCount(); }
@@ -72,6 +75,7 @@ private:
     bool _pairingOpen = false;
     unsigned long _pairingEndsMs = 0;
 
+    uint16_t _remoteBatteryMv = 0;
     bool _hasSeenRemote = false;
     unsigned long _lastRemotePollMs = 0;
     unsigned long _lastRemoteRunPacketMs = 0;

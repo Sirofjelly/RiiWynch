@@ -1,6 +1,7 @@
 #include "LoRaManager.h"
 #include "Settings.h"
 #include "MessageParser.h"
+#include "RideLog.h"
 #include <Arduino.h>
 
 using namespace RiiWynch::Protocol;
@@ -98,6 +99,7 @@ void LoRaManager::onLocalStart() {
         _controlSource = ControlSource::LOCAL;
         _activeRideId = 0;
         _state.start();
+        beginRide(false, _profile.getCurrentModeName());
         Serial.println("[Main] Local start engaged");
     }
 }
@@ -110,6 +112,7 @@ void LoRaManager::onLocalStop() {
     _activeRideId = 0;
     _controlSource = ControlSource::NONE;
     _state.stop();
+    endRide(RideEnd::STOP_BUTTON);
 }
 
 void LoRaManager::pollAndRespond(bool localStopHeld, bool cooldownActive, bool startupRamping) {
@@ -152,6 +155,7 @@ void LoRaManager::pollAndRespond(bool localStopHeld, bool cooldownActive, bool s
             _activeRideId = 0;
             _controlSource = ControlSource::NONE;
             _state.stopWithTimeout(stopCooldownDuration);
+            endRide(RideEnd::SIGNAL_LOST);
         }
     }
 
@@ -170,6 +174,8 @@ void LoRaManager::handleRemotePoll(const RemotePollPacket& poll,
     unsigned long now = millis();
     _lastRemotePollMs = now;
     _hasSeenRemote = true;
+    _remoteBatteryMv = static_cast<uint16_t>(poll.battery) * 20;
+    updateRideSignal(_transceiver.getCurrentRSSI(), _remoteBatteryMv);
 
     // Detect freshly booted Remote session: inherit Main's current speed & reset ride tracking
     if (poll.sessionId != _lastRemoteSessionId) {
@@ -178,6 +184,7 @@ void LoRaManager::handleRemotePoll(const RemotePollPacket& poll,
         if (_controlSource == ControlSource::REMOTE && _state.getState() == StateManager::State::RUNNING) {
             Serial.println("[Main LoRa] Remote rebooted mid-ride — stopping engine");
             _state.stopWithTimeout(stopCooldownDuration);
+            endRide(RideEnd::REMOTE_RESTARTED);
         }
         _lastRemoteSessionId = poll.sessionId;
         _lastAppliedRemoteSpeedSeq = poll.reqSpeedSeq;
@@ -213,6 +220,8 @@ void LoRaManager::handleRemotePoll(const RemotePollPacket& poll,
             _activeRideId = poll.rideId;
             _lastRemoteRunPacketMs = now;
             _state.start();
+            beginRide(true, _profile.getCurrentModeName());
+            updateRideSignal(_transceiver.getCurrentRSSI(), _remoteBatteryMv);
             Serial.printf("[Main LoRa] Accepted remote ride #%u (session 0x%04X)\n",
                           _activeRideId, _lastRemoteSessionId);
         }
@@ -224,6 +233,7 @@ void LoRaManager::handleRemotePoll(const RemotePollPacket& poll,
             _activeRideId = 0;
             _controlSource = ControlSource::NONE;
             _state.stopWithTimeout(stopCooldownDuration);
+            endRide(RideEnd::RELEASED);
         }
     }
 }
@@ -253,7 +263,13 @@ void LoRaManager::sendStatusReply(uint16_t ackSeq,
     reply.speedPct = static_cast<uint8_t>(constrain(_state.getDisplayedPercentage(), 0, 100));
     reply.speedSeq = _state.getSpeedSeq();
     reply.ackSpeedSeq = _lastAppliedRemoteSpeedSeq;
-    reply.modeIdx = static_cast<uint8_t>(constrain(_profile.getCurrentProfile(), 0, 3));
+    reply.modeIdx = static_cast<uint8_t>(_profile.getCurrentProfile());
+
+    // The name of a profile added by the rider travels in small parts, see namePart
+    char name[PROFILE_NAME_LENGTH + 1] = {};
+    strlcpy(name, _profile.getCurrentModeName(), sizeof(name));
+    memcpy(reply.namePart, name + (ackSeq % NAME_PARTS) * NAME_CHARS_PER_STATUS, NAME_CHARS_PER_STATUS);
+
     reply.stopDelayMs = static_cast<uint16_t>(constrain(remoteStopDelayMs, 0UL, 30000UL));
 
     uint8_t flags = 0;

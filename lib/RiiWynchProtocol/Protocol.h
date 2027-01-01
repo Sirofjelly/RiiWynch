@@ -6,7 +6,8 @@ namespace Protocol {
 
 // Fixed Fast LoRa radio profile shared by Main Unit and Remote.
 // 869.525 MHz lies in the EU/Swiss 869.4-869.65 MHz 10% duty-cycle SRD sub-band.
-// At SF7 / BW 250 kHz / CR 4/5, each 14-17 byte packet has ~21 ms time-on-air.
+// At SF7 / BW 250 kHz / CR 4/5, each packet has 23-26 ms time-on-air. Polls of up to 15 bytes and
+// replies of up to 19 bytes take no longer than shorter ones.
 struct RadioConfig {
     static constexpr float   FREQUENCY_MHZ    = 869.525f;
     static constexpr int     TX_POWER_DBM     = 14;
@@ -34,7 +35,14 @@ struct TimingConfig {
 };
 
 static constexpr uint8_t MAGIC_BYTE       = 0x52; // 'R'
-static constexpr uint8_t PROTOCOL_VERSION = 3;
+static constexpr uint8_t PROTOCOL_VERSION = 4;
+
+// Riding profiles. 0 to 3 are built in, the rider can add more up to MAX_PROFILES.
+static constexpr uint8_t BUILT_IN_PROFILES   = 4;  // 0=SURF, 1=SKIM, 2=SMOOTH, 3=MANUAL
+static constexpr uint8_t MAX_PROFILES        = 10;
+static constexpr uint8_t PROFILE_NAME_LENGTH = 8;
+static constexpr uint8_t NAME_CHARS_PER_STATUS = 2;
+static constexpr uint8_t NAME_PARTS = PROFILE_NAME_LENGTH / NAME_CHARS_PER_STATUS;
 
 enum class PacketKind : uint8_t {
     REMOTE_POLL = 1,
@@ -68,7 +76,7 @@ namespace MainFlags {
 }
 
 #pragma pack(push, 1)
-// Remote -> Main (RF Initiator). 14 bytes total.
+// Remote -> Main (RF Initiator). 15 bytes total.
 struct RemotePollPacket {
     uint8_t  magic;        // MAGIC_BYTE
     uint8_t  version;      // PROTOCOL_VERSION
@@ -79,10 +87,11 @@ struct RemotePollPacket {
     uint16_t rideId;       // Incremented on each new ARMING attempt (0 when idle)
     uint8_t  reqSpeedPct;  // Requested target speed (0-100)
     uint8_t  reqSpeedSeq;  // Incremented only when rider commits a speed in MENU
+    uint8_t  battery;      // Remote battery voltage in 20 mV steps
     uint16_t crc16;        // CRC-16/CCITT-FALSE over preceding bytes
 };
 
-// Main -> Remote (RF Responder — transmitted only in reply to RemotePollPacket). 17 bytes total.
+// Main -> Remote (RF Responder — transmitted only in reply to RemotePollPacket). 19 bytes total.
 struct MainStatusPacket {
     uint8_t  magic;        // MAGIC_BYTE
     uint8_t  version;      // PROTOCOL_VERSION
@@ -94,7 +103,8 @@ struct MainStatusPacket {
     uint8_t  speedPct;     // Authoritative speed percentage on Main (0-100)
     uint8_t  speedSeq;     // Incremented whenever Main's speed changes
     uint8_t  ackSpeedSeq;  // Echoes RemotePollPacket::reqSpeedSeq once applied
-    uint8_t  modeIdx;      // 0=SURF, 1=SKIM, 2=SMOOTH, 3=MANUAL
+    uint8_t  modeIdx;      // Profile, 0 to MAX_PROFILES - 1
+    char     namePart[NAME_CHARS_PER_STATUS]; // Part (ackSeq % NAME_PARTS) of the profile name, padded with 0
     uint16_t stopDelayMs;  // Configured Remote Stop Delay (0-30000 ms)
     uint16_t crc16;        // CRC-16/CCITT-FALSE over preceding bytes
 };
@@ -110,8 +120,8 @@ struct PairPacket {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(RemotePollPacket) == 14, "RemotePollPacket must be 14 bytes");
-static_assert(sizeof(MainStatusPacket) == 17, "MainStatusPacket must be 17 bytes");
+static_assert(sizeof(RemotePollPacket) == 15, "RemotePollPacket must be 15 bytes");
+static_assert(sizeof(MainStatusPacket) == 19, "MainStatusPacket must be 19 bytes");
 static_assert(sizeof(PairPacket) == 9, "PairPacket must be 9 bytes");
 
 } // namespace Protocol

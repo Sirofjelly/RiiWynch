@@ -3,6 +3,7 @@
 #include "StateManager.h"
 #include "DisplayManager.h"
 #include "Button.h"
+#include "Protocol.h"
 
 class ProfileManager {
 public:
@@ -21,8 +22,14 @@ public:
     
     // New API methods for WebUI integration
     void setProfile(int profileIndex);  // Set specific profile directly
-    void setManualMode(bool manual);    // Toggle manual mode
-    void cycleProfile();                // Cycle to next profile (for WebUI)
+
+    // Profiles added by the rider
+    bool exists(int profileIndex) const;
+    bool isBuiltIn(int profileIndex) const { return profileIndex < RiiWynch::Protocol::BUILT_IN_PROFILES; }
+    const char* getName(int profileIndex) const;
+    // Adds a profile with a copy of the current settings and selects it. Returns nullptr or what went wrong.
+    const char* addProfile(String name);
+    bool deleteProfile(int profileIndex);
     
 private:
     // References to other managers
@@ -32,8 +39,9 @@ private:
     Button& downButton;
     
     // Mode/Profile state
-    int modeState = 0; // 0: SURF, 1: SKIM, 2: SMOOTH, 3: MANUAL
-    static const char* modeNames[4];
+    static constexpr int MANUAL_PROFILE = 3;
+    char names[RiiWynch::Protocol::MAX_PROFILES][RiiWynch::Protocol::PROFILE_NAME_LENGTH + 1] =
+        {"SURF", "SKIM", "SMOOTH", "MANUAL"}; // Empty = no profile
 
     int currentProfile = 0;  // Used for profile tracking
     bool manualMode = false; // Used for manual mode tracking
@@ -45,5 +53,5 @@ private:
     // Flag to track when we're in potential mode switch state
     bool inModeSwitchState = false;
 
-    void loadProfile(int profileIndex);
+    void selectProfile(int profileIndex, unsigned long displayMs);
 }; 

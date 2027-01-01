@@ -9,9 +9,9 @@ sequenceDiagram
     participant R as Remote
     participant M as Main Unit
     loop every 120 ms while riding, 500 ms when idle
-        R->>M: Poll (run wanted, ride ID, speed)
+        R->>M: Poll (run wanted, ride ID, speed, battery)
         Note over M: Ignore if the checksum does not match the pair ID
-        M->>R: Status (engine state, stop, cooldown, speed, mode, delay)
+        M->>R: Status (engine state, stop, cooldown, speed, mode and its name, delay)
     end
 ```
 
@@ -70,7 +70,7 @@ The engine stop is active in `Stopped` and `Cooldown`. Both end after the stop c
 flowchart LR
     A[Gas to idle angle] --> B[Starter on]
     B --> C{Mode}
-    C -->|SURF, SKIM, SMOOTH| D[Ramp to stage 1] --> E[Ramp to stage 2] --> F[Ramp to set speed] --> G[Set speed]
+    C -->|SURF, SKIM, SMOOTH, own profiles| D[Ramp to stage 1] --> E[Ramp to stage 2] --> F[Ramp to set speed] --> G[Set speed]
     C -->|MANUAL| G
 ```
 

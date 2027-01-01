@@ -153,6 +153,7 @@ void LoRaManager_remote::sendPoll(bool desiredRun, uint16_t rideId, bool stopDel
     poll.rideId = desiredRun ? rideId : 0;
     poll.reqSpeedPct = _reqSpeedPct;
     poll.reqSpeedSeq = _reqSpeedSeq;
+    poll.battery = static_cast<uint8_t>(min((_batteryMv + 10) / 20, 255));
 
     uint8_t flags = 0;
     if (desiredRun)      flags |= RemoteFlags::DESIRED_RUN;

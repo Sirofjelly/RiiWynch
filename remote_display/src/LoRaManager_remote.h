@@ -18,6 +18,7 @@ public:
     // - Transmits RemotePollPacket on the appropriate cadence (pollIntervalMs / stop burst)
     void update(bool desiredRun, uint16_t rideId, bool stopDelayActive, unsigned long pollIntervalMs);
 
+    void setBatteryMv(uint16_t batteryMv) { _batteryMv = batteryMv; }
     void queueSpeedChange(uint8_t percentage);
     void requestImmediatePoll();
     void triggerStopBurst();
@@ -45,6 +46,7 @@ private:
     unsigned long _pairingStartMs = 0;
     unsigned long _lastPairRequestMs = 0;
 
+    uint16_t _batteryMv = 0;
     uint8_t _reqSpeedPct = 0;
     uint8_t _reqSpeedSeq = 0;
     bool _speedUpdatePending = false;
