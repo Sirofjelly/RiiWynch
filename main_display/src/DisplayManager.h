@@ -21,6 +21,8 @@ public:
   void setPairingOpen(bool open) { _pairingOpen = open; }
 
 private:
+  void drawStatusLine(float rssi, const char* mode, bool isConnected);
+
   bool _pairingOpen = false;
   U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2;
   

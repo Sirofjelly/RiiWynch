@@ -13,66 +13,30 @@ void DisplayManager_remote::drawStartScreen(int percentage, float rssi, uint16_t
     int safePct = constrain(percentage, 0, 100);
 
     u8g2.clearBuffer();
-    RiiWynch::UI::drawFrame(u8g2);
-    
-    // Title
-    u8g2.setFont(u8g2_font_logisoso28_tf);
-    int w = u8g2.getStrWidth(title);
-    if (w > 116) { // Keep long titles inside the frame
-        u8g2.setFont(u8g2_font_logisoso20_tf);
-        w = u8g2.getStrWidth(title);
-    }
-    u8g2.drawStr((128 - w) / 2, 46, title);
+    using namespace RiiWynch::UI;
+    drawFrame(u8g2);
+    drawCentered(u8g2, title, 32, {u8g2_font_logisoso30_tf, u8g2_font_logisoso28_tf, u8g2_font_logisoso24_tf});
 
-    // Top status bar
-    u8g2.setFont(u8g2_font_6x10_tf);
+    // Top line: signal, mode, battery of the Remote
+    static constexpr int WIDTH = 128 - 2 * TEXT_MARGIN;
+    drawSignal(u8g2, TEXT_MARGIN, 14, rssi, rssi > -900.0f);
+    drawSmallText(u8g2, mode, Align::CENTER, 14, WIDTH - 2 * (BATTERY_WIDTH + 2));
+    // Averaged, because the voltage drops for a moment while the radio sends
+    _shownBatteryMv = _shownBatteryMv == 0.0f ? battery_mv : _shownBatteryMv + (battery_mv - _shownBatteryMv) * 0.1f;
+    drawBattery(u8g2, 128 - TEXT_MARGIN - BATTERY_WIDTH, 14, static_cast<uint16_t>(_shownBatteryMv));
 
-    // Percentage (top left)
-    char pctBuf[8];
-    snprintf(pctBuf, sizeof(pctBuf), "%d%%", safePct);
-    u8g2.drawStr(6, 13, pctBuf);
-
-    // RSSI from last valid Main Unit packet (top center)
-    char rssiBuf[12];
-    if (rssi <= -900.0f) {
-        snprintf(rssiBuf, sizeof(rssiBuf), "NO RSSI");
-    } else {
-        snprintf(rssiBuf, sizeof(rssiBuf), "%.0fdBm", rssi);
-    }
-    int rssiWidth = u8g2.getStrWidth(rssiBuf);
-    int rssiX = (128 - rssiWidth) / 2;
-    u8g2.drawStr(rssiX, 13, rssiBuf);
-
-    // Battery — show the measured voltage directly (top right)
-    char batBuf[10];
-    snprintf(batBuf, sizeof(batBuf), "%.1fV", battery_mv / 1000.0f);
-    u8g2.drawStr(128 - u8g2.getStrWidth(batBuf) - 6, 13, batBuf);
-    
-    // Current mode (bottom left)
-    u8g2.setFont(u8g2_font_6x10_tf);
-    u8g2.drawStr(6, 58, mode);
-
-    // Delay indicator (bottom right, clear of bottom-left mode label)
+    // Bottom line: set speed and hands-free delay, which is inverted so that it is easy to spot
+    char text[20];
+    snprintf(text, sizeof(text), "%d%%", safePct);
+    drawSmallText(u8g2, text, Align::LEFT, 60, WIDTH);
+    const int delayWidth = WIDTH - u8g2.getStrWidth(text) - 6;
     if (showDelay) {
-        char delayText[20];
-        if (delayMs >= 10000) { // Shorter text, so it does not touch a long mode name
-            snprintf(delayText, sizeof(delayText), "%lus Delay", delayMs / 1000);
-        } else if (delayMs >= 1000) {
-            snprintf(delayText, sizeof(delayText), "%.1fs Delay", delayMs / 1000.0f);
-        } else {
-            snprintf(delayText, sizeof(delayText), "%lums Delay", delayMs);
-        }
-        // Inverted so an armed delay is easy to spot before starting
-        int delayWidth = u8g2.getStrWidth(delayText);
-        u8g2.drawBox(128 - delayWidth - 9, 49, delayWidth + 5, 11);
-        u8g2.setDrawColor(0);
-        u8g2.drawStr(128 - delayWidth - 6, 58, delayText);
-        u8g2.setDrawColor(1);
+        snprintf(text, sizeof(text), "DELAY %.3gs", delayMs / 1000.0f); // 0.5s, 2s, 30s
+        drawSmallText(u8g2, text, Align::RIGHT, 60, delayWidth, true);
     } else if (showDelayOff) {
-        const char* offText = "DELAY OFF";
-        u8g2.drawStr(128 - u8g2.getStrWidth(offText) - 6, 58, offText);
+        drawSmallText(u8g2, "DELAY OFF", Align::RIGHT, 60, delayWidth);
     }
-    
+
     u8g2.sendBuffer();
 }
 
@@ -85,8 +49,6 @@ void DisplayManager_remote::drawMenuScreen(int percentage) {
     char txt[8];
     snprintf(txt, sizeof(txt), "%d%%", safePct);
     
-    u8g2.setFont(u8g2_font_logisoso38_tf);
-    int w = u8g2.getStrWidth(txt);
-    u8g2.drawStr((128 - w) / 2, 51, txt);
+    RiiWynch::UI::drawCentered(u8g2, txt, 32, {u8g2_font_logisoso42_tf, u8g2_font_logisoso38_tf});
     u8g2.sendBuffer();
 }

@@ -98,6 +98,16 @@ After a ride was cut short, release both buttons before starting again.
 | `NO LINK` | No contact with the paired Main Unit |
 | `PAIR` | Looking for a Main Unit to pair with |
 
+Around it, the Remote shows the signal, the profile and its battery at the top, and the set speed and hands-free delay at the bottom.
+
+| Symbol | Meaning |
+|---|---|
+| Signal bars | 4 bars from -80 dBm, 3 from -95, 2 from -105, 1 from -113. Also on the Main Unit |
+| X instead of the bars | No contact with the other unit |
+| Battery | 4 segments from 4.0 V, 3 from 3.85 V, 2 from 3.7 V, 1 from 3.5 V. Empty: charge the Remote |
+
+The exact values are in the *Remote* tab of the web interface.
+
 ## Using the Main Unit
 
 - **Start / Stop**: start and stop locally. Stop always has priority.
