@@ -9,7 +9,7 @@ void DisplayManager_remote::begin() {
     u8g2.begin();
 }
 
-void DisplayManager_remote::drawStartScreen(int percentage, float rssi, uint16_t battery_mv, const char* title, const char* mode, bool showDelay, unsigned long delayMs) {
+void DisplayManager_remote::drawStartScreen(int percentage, float rssi, uint16_t battery_mv, const char* title, const char* mode, bool showDelay, unsigned long delayMs, bool showDelayOff) {
     int safePct = constrain(percentage, 0, 100);
 
     u8g2.clearBuffer();
@@ -60,8 +60,15 @@ void DisplayManager_remote::drawStartScreen(int percentage, float rssi, uint16_t
         } else {
             snprintf(delayText, sizeof(delayText), "%lums Delay", delayMs);
         }
+        // Inverted so an armed delay is easy to spot before starting
         int delayWidth = u8g2.getStrWidth(delayText);
+        u8g2.drawBox(128 - delayWidth - 9, 49, delayWidth + 5, 11);
+        u8g2.setDrawColor(0);
         u8g2.drawStr(128 - delayWidth - 6, 58, delayText);
+        u8g2.setDrawColor(1);
+    } else if (showDelayOff) {
+        const char* offText = "DELAY OFF";
+        u8g2.drawStr(128 - u8g2.getStrWidth(offText) - 6, 58, offText);
     }
     
     u8g2.sendBuffer();

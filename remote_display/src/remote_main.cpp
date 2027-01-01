@@ -57,7 +57,8 @@ unsigned long lastDisplayUpdate = 0;
 unsigned long armingStartTime = 0;
 unsigned long startWaitBeginMs = 0;
 unsigned long noButtonPressStartTime = 0;
-bool stopDelayActive = false;
+bool stopDelayActive = false;  // Set by the rider for one ride only
+bool delayOffNotice = false;   // Delay was dropped because the ride ended unexpectedly
 
 bool waitingForStartAcceptance = false;
 uint16_t currentRideId = 0;
@@ -104,6 +105,16 @@ static void setupWatchdog() {
     esp_task_wdt_add(NULL);
 }
 
+// The Remote Stop Delay never carries over to another ride. If it was still set when the
+// ride was cut short, tell the rider that it has to be set again.
+static void dropDelayAfterAbortedRide() {
+    if (stopDelayActive) {
+        stopDelayActive = false;
+        delayOffNotice = true;
+        Serial.println("[Remote] Delay dropped with the ride - set it again");
+    }
+}
+
 // ─────────────────────────────────────────
 //           LORA STATUS CALLBACK
 // ─────────────────────────────────────────
@@ -144,13 +155,14 @@ void onMainStatusReceived(const MainStatusPacket& status, float rssi) {
             Serial.printf("ARMING → CRUISING (ride #%u accepted by Main)\n", currentRideId);
             waitingForStartAcceptance = false;
             noButtonPressStartTime = 0;
+            delayOffNotice = false;
             stateManager.switchToCruising();
         }
     } else if (stateManager.getState() == StateManager_remote::State::CRUISING) {
         if (!mainAcceptedOurRide) {
             Serial.printf("CRUISING → IDLE (Main terminated ride #%u, state=%u)\n",
                           currentRideId, static_cast<unsigned>(status.engineState));
-            stopDelayActive = false;
+            dropDelayAfterAbortedRide();
             stateManager.switchToIdle();
         }
     }
@@ -256,7 +268,8 @@ void drawForState() {
                 title,
                 modeNames[currentModeIdx],
                 stopDelayActive,
-                remoteStopDelayMs
+                remoteStopDelayMs,
+                delayOffNotice
             );
             break;
         }
@@ -365,6 +378,7 @@ void loop() {
                         dualState = DualPressState::IDLE_WAIT;
                     } else if (!dualActionProcessed && millis() - bothButtonsTime >= Config::DELAY_HOLD_MS) {
                         stopDelayActive = !stopDelayActive;
+                        delayOffNotice = false;
                         dualActionProcessed = true;
                         Serial.println(stopDelayActive ? "[Remote] Delay activated for next ride"
                                                        : "[Remote] Delay deactivated");
@@ -382,6 +396,16 @@ void loop() {
                 waitingForStartAcceptance = false;
                 stateManager.switchToIdle();
                 Serial.println("ARMING → IDLE (released)");
+                break;
+            }
+
+            // Second button pressed late, but before a start was requested: delay gesture, not a start
+            if (!waitingForStartAcceptance && upButton.isPressed() && downButton.isPressed()) {
+                dualState = DualPressState::BOTH_DOWN;
+                bothButtonsTime = millis();
+                dualActionProcessed = false;
+                stateManager.switchToIdle();
+                Serial.println("ARMING → IDLE (both buttons: delay gesture)");
                 break;
             }
 
@@ -405,7 +429,7 @@ void loop() {
         case StateManager_remote::State::CRUISING: {
             if (!loraManager.isLinkAlive()) {
                 Serial.println("CRUISING → IDLE (lost Main link)");
-                stopDelayActive = false;
+                dropDelayAfterAbortedRide();
                 stateManager.switchToIdle();
                 break;
             }
