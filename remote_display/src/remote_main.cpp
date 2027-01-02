@@ -26,8 +26,7 @@ namespace Config {
     static constexpr unsigned long MENU_TIMEOUT_MS          = 1500;
     static constexpr unsigned long START_UPDATE_MS          = 250;
     static constexpr unsigned long TRIPLE_TAP_WINDOW        = 1500;
-    static constexpr int           SMOOTH_UPDATE_MS         = 50;
-    static constexpr int           SMOOTH_STEP              = 5;
+    static constexpr unsigned long MENU_SEND_INTERVAL_MS    = 150; // Speed to the Main Unit while it is being changed
 
     // Dead man's switch & dual-button gesture timings
     static constexpr unsigned long ARMING_DURATION_MS       = 1000;
@@ -68,6 +67,8 @@ unsigned long pollIntervalMs = TimingConfig::IDLE_POLL_INTERVAL_MS;
 
 bool waitingForStartAcceptance = false;
 uint16_t currentRideId = 0;
+static int menuSentPct = 0;              // Speed last sent from the menu
+static unsigned long menuSentMs = 0;
 static unsigned long stopSentMs = 0; // Last stop sent by this Remote, 0 = none yet
 
 bool hasSyncedInitialSpeed = false;
@@ -220,6 +221,12 @@ void enterMenuOnTriplePress() {
     static unsigned long lastTapTime = 0;
     static int tapCount = 0;
 
+    // Both buttons together are the gesture for the hands-free delay, not taps
+    if (upButton.isPressed() && downButton.isPressed()) {
+        tapCount = 0;
+        return;
+    }
+
     if (millis() - lastTapTime > Config::TRIPLE_TAP_WINDOW) {
         tapCount = 0;
     }
@@ -230,6 +237,7 @@ void enterMenuOnTriplePress() {
     if (tapCount >= 3) {
         Serial.println("TRIPLE PRESS → MENU");
         stateManager.switchToMenu();
+        menuSentPct = stateManager.getTargetPercentage();
         tapCount = 0;
     }
 }
@@ -310,7 +318,7 @@ void drawForState() {
                 lastTitle = title;
             }
             displayManager.drawStartScreen(
-                stateManager.getShownPercentage(),
+                stateManager.getTargetPercentage(),
                 loraManager.getCurrentRSSI(),
                 readBattery(),
                 title,
@@ -322,7 +330,7 @@ void drawForState() {
             break;
         }
         case StateManager_remote::State::MENU:
-            displayManager.drawMenuScreen(stateManager.getShownPercentage());
+            displayManager.drawMenuScreen(stateManager.getTargetPercentage());
             break;
     }
 }
@@ -518,10 +526,15 @@ void loop() {
                 stateManager.resetMenuActivityTimer();
             }
 
-            if (stateManager.isMenuTimedOut(Config::MENU_TIMEOUT_MS)) {
-                int targetPct = stateManager.getTargetPercentage();
-                Serial.printf("[Remote] Menu timeout — committing speed %d%% to Main\n", targetPct);
+            // Send every change at once, but leave the radio time for the replies.
+            // Each poll repeats the speed until the Main Unit has confirmed it.
+            const int targetPct = stateManager.getTargetPercentage();
+            if (targetPct != menuSentPct && millis() - menuSentMs >= Config::MENU_SEND_INTERVAL_MS) {
                 loraManager.queueSpeedChange(static_cast<uint8_t>(targetPct));
+                menuSentPct = targetPct;
+                menuSentMs = millis();
+            } else if (targetPct == menuSentPct && stateManager.isMenuTimedOut(Config::MENU_TIMEOUT_MS)) {
+                Serial.printf("[Remote] Menu closed, speed %d%%\n", targetPct);
                 stateManager.switchToIdle();
             }
             break;
@@ -550,8 +563,6 @@ void loop() {
 
     loraManager.update(desiredRun, currentRideId, stopDelayActive, pollIntervalMs);
 
-    stateManager.updateShownPercentage(Config::SMOOTH_STEP, Config::SMOOTH_UPDATE_MS);
-
     // Periodic low-battery serial watchdog
     static unsigned long lastBatWatchdog = 0;
     unsigned long currentMs = millis();
@@ -565,8 +576,14 @@ void loop() {
         lastBatWatchdog = currentMs;
     }
 
-    // Centralized display update
-    if (millis() - lastDisplayUpdate >= Config::START_UPDATE_MS) {
+    // Centralized display update, at once if the speed menu opens, changes or closes
+    static bool menuDrawn = false;
+    static int drawnPct = 0;
+    const bool inMenu = stateManager.getState() == StateManager_remote::State::MENU;
+    const bool menuChanged = inMenu != menuDrawn || (inMenu && stateManager.getTargetPercentage() != drawnPct);
+    if (menuChanged || millis() - lastDisplayUpdate >= Config::START_UPDATE_MS) {
+        menuDrawn = inMenu;
+        drawnPct = stateManager.getTargetPercentage();
         drawForState();
         lastDisplayUpdate = millis();
     }

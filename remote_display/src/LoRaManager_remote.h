@@ -50,6 +50,8 @@ private:
     uint8_t _reqSpeedPct = 0;
     uint8_t _reqSpeedSeq = 0;
     bool _speedUpdatePending = false;
+    unsigned long _speedQueuedMs = 0;
+    bool _replyReceived = true; // To the last poll
 
     bool _sendImmediately = false;
     uint8_t _stopBurstRemaining = 0;

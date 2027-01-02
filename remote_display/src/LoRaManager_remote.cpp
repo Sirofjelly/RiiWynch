@@ -51,7 +51,7 @@ void LoRaManager_remote::queueSpeedChange(uint8_t percentage) {
     _reqSpeedPct = static_cast<uint8_t>(constrain(static_cast<int>(percentage), 0, 100));
     _reqSpeedSeq++;
     _speedUpdatePending = true;
-    _sendImmediately = true;
+    _speedQueuedMs = millis();
     Serial.printf("[Remote LoRa] Queued speed change: %u%% (seq %u)\n", _reqSpeedPct, _reqSpeedSeq);
 }
 
@@ -112,6 +112,7 @@ void LoRaManager_remote::update(bool desiredRun, uint16_t rideId, bool stopDelay
     } else if (len > 0) {
         _transceiver.markValidRx();
         _hasReceivedStatus = true;
+        _replyReceived = true;
         _lastStatusRxMs = millis();
 
         if (_speedUpdatePending && status.ackSpeedSeq == _reqSpeedSeq) {
@@ -139,7 +140,12 @@ void LoRaManager_remote::update(bool desiredRun, uint16_t rideId, bool stopDelay
         return;
     }
 
-    if (_sendImmediately || (now - _lastPollSentMs >= pollIntervalMs)) {
+    // A poll during the Main Unit's reply would be lost, so a new speed waits for the reply.
+    // Starts and stops never wait.
+    const bool speedDue = _speedUpdatePending && now - _speedQueuedMs < TimingConfig::SPEED_RETRY_MS &&
+                          (_replyReceived || now - _lastPollSentMs >= TimingConfig::REPLY_WAIT_MS);
+
+    if (_sendImmediately || speedDue || (now - _lastPollSentMs >= pollIntervalMs)) {
         _sendImmediately = false;
         sendPoll(desiredRun, rideId, stopDelayActive);
         _lastPollSentMs = now;
@@ -147,6 +153,7 @@ void LoRaManager_remote::update(bool desiredRun, uint16_t rideId, bool stopDelay
 }
 
 void LoRaManager_remote::sendPoll(bool desiredRun, uint16_t rideId, bool stopDelayActive) {
+    _replyReceived = false;
     RemotePollPacket poll{};
     poll.seq = ++_seq;
     poll.sessionId = _sessionId;

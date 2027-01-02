@@ -72,6 +72,9 @@ details { margin-top:30px; border-top:1px solid var(--line); } summary { cursor:
 #bar div { max-width:600px; margin:0 auto; padding:9px 20px; display:flex; align-items:center; gap:10px; }
 #undo { background:var(--bg); } #bar span { flex:1; font-size:13px; line-height:1.3; }
 #msg { bottom:78px; z-index:3; width:calc(100% - 32px); max-width:560px; margin:0 auto; padding:12px 16px; border-radius:7px; background:var(--ok); color:#000; font-weight:700; } #msg.bad { background:var(--bad); }
+#ask { position:fixed; inset:0; z-index:4; display:none; align-items:center; justify-content:center; padding:20px; background:rgba(0,0,0,.75); } #ask.on { display:flex; }
+#ask > div { width:100%; max-width:380px; padding:18px; background:var(--card); border:2px solid var(--line); border-radius:12px; } #ask p { margin:0 0 18px; }
+#ask .pair { margin:0; } #ask .btn { flex:1; } #askNo { background:var(--bg); }
 footer { text-align:center; color:var(--dim); font-size:13px; padding:34px 20px 0; } .space { height:78px; }
 </style>
 </head>
@@ -166,6 +169,7 @@ footer { text-align:center; color:var(--dim); font-size:13px; padding:34px 20px 
 </div>
 <div class="space"></div>
 <div id="msg" role="status"></div>
+<div id="ask" role="alertdialog" aria-modal="true" aria-labelledby="askText"><div><p id="askText"></p><div class="pair"><button class="btn" id="askNo">Cancel</button><button class="btn red" id="askYes"></button></div></div></div>
 <div id="bar"><div><span id="barText"></span><button class="btn" id="undo">Undo</button><button class="btn main" id="save">Save</button></div></div>
 
 <script>
@@ -237,10 +241,20 @@ function fill(data) {
     '<div class="row"><span>Received / sent</span><span class="v" id="rCount">-</span></div><div class="row"><span>Errors received / sent</span><span class="v" id="rErrors">-</span></div>';
   update();
 }
-const mayLeave = () => !changes().length || confirm('Discard the unsaved changes?');
+const ask = (text, yes) => new Promise(done => { // Own box, because the sign-in window of a phone may not show confirm()
+  const before = document.activeElement, close = answer => { $('ask').className = ''; before.focus(); done(answer); };
+  $('askText').textContent = text;
+  $('askYes').textContent = yes;
+  $('askYes').onclick = () => close(true);
+  $('askNo').onclick = () => close(false);
+  $('ask').onkeydown = e => { if (e.key === 'Escape') close(false); };
+  $('ask').className = 'on';
+  $('askNo').focus();
+});
+const mayLeave = async () => !changes().length || ask('Discard the unsaved changes?', 'Discard');
 
-function open(name) {
-  if (name !== tab && !mayLeave()) return;
+async function open(name) {
+  if (name !== tab && !await mayLeave()) return;
   if (settings) fill(settings);
   $('msg').className = '';
   tab = $(name) && $(name).tagName === 'SECTION' ? name : 'home';
@@ -373,21 +387,21 @@ $('save').onclick = act(async () => {
 });
 $('select').onchange = act(async () => {
   const id = $('select').value;
-  if (!mayLeave()) { $('select').value = settings.profile; return; }
+  if (!await mayLeave()) { $('select').value = settings.profile; return; }
   await profileAction('select', { id }, 'Profile selected');
 });
 $('add').onclick = act(async () => {
-  if (!mayLeave()) return;
+  if (!await mayLeave()) return;
   await profileAction('add', { name: $('newName').value }, 'Profile added');
   $('newName').value = '';
 });
 $('del').onclick = act(async () => {
   const name = $('select').selectedOptions[0].text;
-  if (confirm('Delete the profile ' + name + '?')) await profileAction('delete', { id: settings.profile }, name + ' deleted');
+  if (await ask('Delete the profile ' + name + '?', 'Delete')) await profileAction('delete', { id: settings.profile }, name + ' deleted');
 });
 $('pair').onclick = act(async () => { await request('/pair', { start: 1 }); message('Pairing is open for 60 seconds'); });
 $('reset').onclick = act(async () => {
-  if (!confirm('Delete all rides and set starts and running time to zero? This cannot be undone.')) return;
+  if (!await ask('Delete all rides and set starts and running time to zero? This cannot be undone.', 'Delete')) return;
   await request('/resetStats', { reset: 1 });
   loadStats();
 });

@@ -23,6 +23,8 @@ struct TimingConfig {
     static constexpr unsigned long RECENT_POLL_INTERVAL_MS  = 250;  // Until then, e.g. right after a ride
     static constexpr unsigned long IDLE_DELAY_MS            = 5000; // Longer than the stop burst and the default cooldown
     static constexpr unsigned long ACTIVE_POLL_INTERVAL_MS  = 120;  // ~8.3 Hz while arming/cruising
+    static constexpr unsigned long REPLY_WAIT_MS            = 120;  // A new speed waits this long for the previous reply
+    static constexpr unsigned long SPEED_RETRY_MS           = 2000; // Time a new speed is repeated quickly, then with every poll
     static constexpr unsigned long STOP_BURST_INTERVAL_MS   = 50;   // Fast follow-up polls on release/stop
     static constexpr uint8_t       STOP_BURST_COUNT         = 3;    // Immediate stop + 2 rapid confirmations
     static constexpr unsigned long START_ACCEPT_TIMEOUT_MS  = 1200; // Max time Remote waits for Start Acceptance
