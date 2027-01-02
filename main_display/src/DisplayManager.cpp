@@ -2,6 +2,8 @@
 #include "UI.h"
 #include <string.h>
 
+using namespace RiiWynch::UI;
+
 DisplayManager::DisplayManager()
   : u8g2(U8G2_R0, U8X8_PIN_NONE, 20, 19), 
     _modeDisplayActive(false), 
@@ -14,6 +16,19 @@ void DisplayManager::begin() {
   u8g2.begin();
 }
 
+// Top line: mode on the left, signal of the Remote on the right
+void DisplayManager::drawStatusLine(float rssi, const char* mode, bool isConnected) {
+  static constexpr int WIDTH = 128 - 2 * TEXT_MARGIN;
+  static constexpr int PAIRING_WIDTH = 46;
+  if (_pairingOpen) {
+    drawSmallText(u8g2, "PAIRING", Align::RIGHT, 14, PAIRING_WIDTH);
+    drawSmallText(u8g2, mode, Align::LEFT, 14, WIDTH - PAIRING_WIDTH - 4);
+  } else {
+    drawSignal(u8g2, 128 - TEXT_MARGIN - SIGNAL_WIDTH, 14, rssi, isConnected);
+    drawSmallText(u8g2, mode, Align::LEFT, 14, WIDTH - SIGNAL_WIDTH - 4);
+  }
+}
+
 void DisplayManager::update(int percentage, float rssi, const char* mode, bool isConnected) {
   // Don't update if mode display is active
   if (_modeDisplayActive) {
@@ -21,61 +36,14 @@ void DisplayManager::update(int percentage, float rssi, const char* mode, bool i
   }
   
   u8g2.clearBuffer();
-  RiiWynch::UI::drawFrame(u8g2);
+  drawFrame(u8g2);
 
-  // ─── Top status bar ──────────────────────────────────────────────
-  u8g2.setFont(u8g2_font_6x10_tf);
+  drawStatusLine(rssi, mode, isConnected);
 
-  // Mode name (small) on the left - replaces percentage
-  u8g2.drawStr(6, 13, mode);
-
-  // RSSI from last valid Remote packet
-  if (isConnected && !_pairingOpen) {
-    char rssiBuf[10];
-    if (rssi <= -900.0f) {
-      snprintf(rssiBuf, sizeof(rssiBuf), "NO RSSI");
-    } else {
-      snprintf(rssiBuf, sizeof(rssiBuf), "%.0fdBm", rssi);
-    }
-    int16_t rssiWidth = u8g2.getStrWidth(rssiBuf);
-    u8g2.drawStr(128 - rssiWidth - 6, 13, rssiBuf);
-  } else {
-    // Show disconnected icon instead of RSSI when not connected
-    const char* noRemoteText = _pairingOpen ? "PAIRING" : "NO REMOTE";
-    int16_t noRemoteWidth = u8g2.getStrWidth(noRemoteText);
-    u8g2.drawStr(128 - noRemoteWidth - 6, 13, noRemoteText);
-  }
-
-  // ─── Main large value ────────────────────────────────────────────
-  u8g2.setFont(u8g2_font_logisoso38_tf);
   char mainText[6];
   snprintf(mainText, sizeof(mainText), "%d%%", percentage);
+  drawCentered(u8g2, mainText, 38, {ORBITRON_34, ORBITRON_28});
 
-  int16_t width = u8g2.getStrWidth(mainText);
-  u8g2.drawStr((128 - width) / 2, 55, mainText);
-
-  u8g2.sendBuffer();
-}
-
-// ✅ NEW: Flashing STOP
-void DisplayManager::updateText(const char* text) {
-  // Don't update if mode display is active (unless it's being called by mode display itself)
-  if (_modeDisplayActive) {
-    return;
-  }
-  
-  u8g2.clearBuffer();
-  RiiWynch::UI::drawFrame(u8g2);
-  // Use medium font and center for all mode labels (SURF, SKIM, SMOOTh, MANUAL)
-  if (strcmp(text, "SURF") == 0 || strcmp(text, "SKIM") == 0 || strcmp(text, "SMOOTH") == 0 || strcmp(text, "MANUAL") == 0) {
-    u8g2.setFont(u8g2_font_helvB18_tf); // Medium font
-    int16_t width = u8g2.getStrWidth(text);
-    u8g2.drawStr((128 - width) / 2, 44, text);
-  } else {
-    u8g2.setFont(u8g2_font_logisoso42_tf);
-    int16_t width = u8g2.getStrWidth(text);
-    u8g2.drawStr((128 - width) / 2, 47, text);
-  }
   u8g2.sendBuffer();
 }
 
@@ -96,14 +64,8 @@ void DisplayManager::startModeDisplay(const char* modeText, unsigned long displa
   
   // Display the mode text immediately
   u8g2.clearBuffer();
-  RiiWynch::UI::drawFrame(u8g2);
-  u8g2.setFont(u8g2_font_helvB18_tf); // Medium font for mode labels
-  int16_t width = u8g2.getStrWidth(_modeDisplayText);
-  if (width > 116) { // Keep long profile names inside the frame
-    u8g2.setFont(u8g2_font_helvB14_tf);
-    width = u8g2.getStrWidth(_modeDisplayText);
-  }
-  u8g2.drawStr((128 - width) / 2, 44, _modeDisplayText);
+  drawFrame(u8g2);
+  drawCentered(u8g2, _modeDisplayText, 32, {ORBITRON_28, ORBITRON_24, ORBITRON_20, ORBITRON_15, ORBITRON_10, ORBITRON_8});
   u8g2.sendBuffer();
 }
 
@@ -132,35 +94,10 @@ void DisplayManager::drawStopScreen(const char* title, float rssi, const char* m
   }
 
   u8g2.clearBuffer();
-  RiiWynch::UI::drawFrame(u8g2);
+  drawFrame(u8g2);
 
-  // Keep the stop screen simple: show the title, and use the status area for link state.
-  u8g2.setFont(u8g2_font_logisoso28_tf);
-  int16_t titleWidth = u8g2.getStrWidth(title);
-  u8g2.drawStr((128 - titleWidth) / 2, 46, title);
-
-  // Top info bar
-  u8g2.setFont(u8g2_font_6x10_tf);
-
-  // Mode name small left - replaces percentage
-  u8g2.drawStr(6, 13, mode);
-
-  // RSSI from last valid Remote packet
-  if (isConnected && !_pairingOpen) {
-    char rssiBuf[10];
-    if (rssi <= -900.0f) {
-      snprintf(rssiBuf, sizeof(rssiBuf), "NO RSSI");
-    } else {
-      snprintf(rssiBuf, sizeof(rssiBuf), "%.0fdBm", rssi);
-    }
-    int16_t rssiWidth = u8g2.getStrWidth(rssiBuf);
-    u8g2.drawStr(128 - rssiWidth - 6, 13, rssiBuf);
-  } else {
-    // Show the disconnect status in the same top-right area as RSSI.
-    const char* noRemote = _pairingOpen ? "PAIRING" : "NO REMOTE";
-    int16_t noRemoteWidth = u8g2.getStrWidth(noRemote);
-    u8g2.drawStr(128 - noRemoteWidth - 6, 13, noRemote);
-  }
+  drawStatusLine(rssi, mode, isConnected);
+  drawCentered(u8g2, title, 38, {ORBITRON_34, ORBITRON_28});
 
   u8g2.sendBuffer();
 }

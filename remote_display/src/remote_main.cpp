@@ -68,6 +68,7 @@ unsigned long pollIntervalMs = TimingConfig::IDLE_POLL_INTERVAL_MS;
 
 bool waitingForStartAcceptance = false;
 uint16_t currentRideId = 0;
+static unsigned long stopSentMs = 0; // Last stop sent by this Remote, 0 = none yet
 
 bool hasSyncedInitialSpeed = false;
 uint8_t lastSeenMainSpeedSeq = 0;
@@ -266,6 +267,11 @@ void decPct(int step) {
 void incPctSingle() { incPct(1); }
 void decPctSingle() { decPct(1); }
 
+static void sendStop() {
+    stopSentMs = millis();
+    loraManager.triggerStopBurst();
+}
+
 // ─────────────────────────────────────────
 //              DISPLAY LOGIC
 // ─────────────────────────────────────────
@@ -283,7 +289,12 @@ static const char* startScreenTitle() {
     if (mainEngineState == MainEngineState::STOPPED || (mainFlags & MainFlags::LOCAL_STOP_HELD)) return "STOP";
     if (mainFlags & MainFlags::COOLDOWN_ACTIVE) return "WAIT";
     if (st == StateManager_remote::State::ARMING) return "ARMING";
-    if (mainEngineState == MainEngineState::STARTING || mainEngineState == MainEngineState::RUNNING) return "RUN";
+    if (mainEngineState == MainEngineState::STARTING || mainEngineState == MainEngineState::RUNNING) {
+        // Right after our own stop this is still the status from before it. If the engine keeps
+        // running for longer than the failsafe allows, show that.
+        const bool justStopped = stopSentMs != 0 && millis() - stopSentMs < TimingConfig::REMOTE_RUN_FAILSAFE_MS + 100;
+        return justStopped ? "STOP" : "RUN";
+    }
     return "READY";
 }
 
@@ -437,7 +448,7 @@ void loop() {
         case StateManager_remote::State::ARMING: {
             if (!anyButtonPressed) {
                 if (waitingForStartAcceptance) {
-                    loraManager.triggerStopBurst();
+                    sendStop();
                 }
                 waitingForStartAcceptance = false;
                 stateManager.switchToIdle();
@@ -465,7 +476,7 @@ void loop() {
                 } else if (millis() - startWaitBeginMs >= TimingConfig::START_ACCEPT_TIMEOUT_MS) {
                     Serial.printf("ARMING → IDLE (ride #%u timed out without Main acceptance)\n", currentRideId);
                     waitingForStartAcceptance = false;
-                    loraManager.triggerStopBurst();
+                    sendStop();
                     stateManager.switchToIdle();
                 }
             }
@@ -490,12 +501,12 @@ void loop() {
                     } else if (millis() - noButtonPressStartTime >= remoteStopDelayMs) {
                         Serial.println("CRUISING → IDLE (Remote Stop Delay elapsed)");
                         stopDelayActive = false;
-                        loraManager.triggerStopBurst();
+                        sendStop();
                         stateManager.switchToIdle();
                     }
                 } else {
                     Serial.println("CRUISING → IDLE (buttons released)");
-                    loraManager.triggerStopBurst();
+                    sendStop();
                     stateManager.switchToIdle();
                 }
             }
