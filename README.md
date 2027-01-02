@@ -81,7 +81,7 @@ The pairing survives restarts. It prevents mix-ups, but it is not encryption and
 | Ride | Keep holding at least one button |
 | Stop | Release both buttons |
 | Hands-free delay | While `READY`, hold both buttons for about 0.6 seconds. Repeat to switch it off |
-| Change speed | Tap 3 times, then use Up / Down. It is saved after 1.5 seconds without a press |
+| Change speed | Tap 3 times, then use Up / Down. The Main Unit follows at once. The menu closes after 1.5 seconds without a press |
 
 With the **hands-free delay**, the engine keeps running for the set time after both buttons are released. It applies to one ride only and must be set again for the next one. `DELAY OFF` means that it was cancelled because the ride was cut short.
 

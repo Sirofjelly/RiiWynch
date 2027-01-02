@@ -39,7 +39,7 @@ stateDiagram-v2
     Pairing --> Idle: paired, or 60 s without success if paired before
     Idle --> Arming: one button held
     Idle --> Menu: 3 taps
-    Menu --> Idle: 1.5 s without a press, speed sent
+    Menu --> Idle: 1.5 s without a press
     Arming --> Idle: released, both pressed (delay gesture), or not accepted within 1.2 s
     Arming --> Cruising: start accepted by the Main Unit
     Cruising --> Idle: released (after the hands-free delay, if set)
