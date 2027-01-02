@@ -102,7 +102,7 @@ Around it, the Remote shows the signal, the profile and its battery at the top, 
 
 | Symbol | Meaning |
 |---|---|
-| Signal bars | 4 bars from -80 dBm, 3 from -95, 2 from -105, 1 from -113. Also on the Main Unit |
+| Signal bars | 4 bars from -80 dBm, 3 from -95, 2 from -105, 1 from -113. Also on the Main Unit. See [Reception limits](#reception-limits) |
 | X instead of the bars | No contact with the other unit |
 | Battery | 4 segments from 4.0 V, 3 from 3.85 V, 2 from 3.7 V, 1 from 3.5 V. Empty: charge the Remote |
 
@@ -162,6 +162,24 @@ The stop cooldown is 3 seconds by default and applies to all profiles (*Engine* 
 | Poll interval | 120 ms while starting and riding, then 250 ms for 5 s, then 500 ms |
 
 The Remote polls and the Main Unit only ever replies. Each packet is about 23 to 26 ms long. This band allows 10 % transmit time on average. Each unit uses about 5 % when idle and about 20 % while riding, which averages out at 10 % with roughly 18 minutes of riding per hour. The profile is fixed in `lib/RiiWynchProtocol/Protocol.h`; check your local rules before using it elsewhere.
+
+### Reception limits
+
+Reception ends at about **-120 dBm**, the theoretical limit for these radio settings. With interference nearby it can end earlier, at around -110 to -115 dBm. The closer the value is to 0, the better.
+
+| Signal | Bars | Meaning |
+|---|---|---|
+| -80 dBm or better | 4 | Very good |
+| -95 to -80 dBm | 3 | Good |
+| -105 to -95 dBm | 2 | Usable, little reserve |
+| -113 to -105 dBm | 1 | Weak, dropouts possible |
+| Below -113 dBm | 0 | At the limit, the connection can be lost at any moment |
+
+Stay at **-100 dBm or better** while riding. A body or water between the two units can quickly cost 10 to 20 dB, for example after a fall. Twice the distance costs at least 6 dB, and usually more close to the water.
+
+If the signal is lost in a ride started with the Remote, the engine stops after 0.6 seconds. A ride started at the Main Unit keeps running.
+
+These levels are estimates and have not been measured on the water yet. To check your spot, ride at different distances and look at the *Stats* tab: it shows the weakest signal of each ride and whether it ended with a lost signal.
 
 ## Project structure
 
