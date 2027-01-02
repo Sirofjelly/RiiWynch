@@ -13,7 +13,7 @@ void drawSmallText(U8G2& u8g2, const char* text, Align align, int baseline, int 
         return;
     }
     int width = 0;
-    for (const uint8_t* font : {u8g2_font_helvB10_tf, u8g2_font_helvB08_tf, u8g2_font_6x10_tf}) {
+    for (const uint8_t* font : {ORBITRON_10, ORBITRON_8, ORBITRON_7}) {
         u8g2.setFont(font);
         width = u8g2.getStrWidth(text);
         if (width <= maxWidth) {
@@ -28,7 +28,8 @@ void drawSmallText(U8G2& u8g2, const char* text, Align align, int baseline, int 
         x = 128 - TEXT_MARGIN - width;
     }
     if (inverted) {
-        u8g2.drawBox(x - 2, baseline - 12, width + 4, 13);
+        const int height = u8g2.getAscent();
+        u8g2.drawBox(x - 2, baseline - height - 2, width + 4, height + 4);
         u8g2.setDrawColor(0);
     }
     u8g2.drawStr(x, baseline, text);

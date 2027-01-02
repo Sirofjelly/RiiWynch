@@ -6,7 +6,6 @@ public:
   DisplayManager();
   void begin();
   void update(int percentage, float rssi, const char* mode, bool isConnected);
-  void updateText(const char* text);  // ✅ Public flashing display
   void clear();                       // ✅ Public clear screen
   
   // Mode display protection methods

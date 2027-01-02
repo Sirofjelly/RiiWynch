@@ -1,6 +1,7 @@
 #pragma once
 #include <initializer_list>
 #include <U8g2lib.h>
+#include "OrbitronFonts.h"
 
 namespace RiiWynch {
 namespace UI {
