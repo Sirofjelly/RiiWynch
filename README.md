@@ -121,7 +121,7 @@ In SURF, SKIM, SMOOTH and your own profiles the throttle follows a start ramp, w
 
 ## Web interface
 
-Connect to the Wi-Fi network `RiiWynch` (default password `123456789`) and open <http://192.168.4.1>.
+Connect to the Wi-Fi network `RiiWynch` (default password `123456789`). The phone then usually opens the page by itself or offers it as a sign-in page. If not, or for longer use, open <http://192.168.4.1> in the browser. The winch has no internet, so the phone may warn about that.
 
 - **Home**: state, profile, set speed, Remote battery, signal and the last ride.
 - **Profiles**: start ramp with a live curve, separately for each profile.

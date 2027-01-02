@@ -1,6 +1,7 @@
 #include <atomic>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <lwip/sockets.h>
 #include "WebUI.h"
 #include "WebPage.h"
 #include "Buttons.h"
@@ -242,7 +243,80 @@ static void handleWifiPassword() {
 // ─────────────────────────────────────────
 //                  SERVER
 // ─────────────────────────────────────────
+// Phones look for the internet right after connecting. Every name leads to the Main Unit and every
+// other address is redirected to the page, so that the phone offers it like a Wi-Fi sign-in page.
+static bool redirectToPage() {
+  const String address = WiFi.softAPIP().toString();
+  if (server.hostHeader() == address) {
+    return false;
+  }
+  server.sendHeader("Location", "http://" + address + "/");
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(302, "text/plain", "");
+  return true;
+}
+
+static void handleNotFound() {
+  if (!redirectToPage()) {
+    server.send(404, "text/plain", "Not found");
+  }
+}
+
+static int dnsSocket = -1;
+
+static void startDns() {
+  dnsSocket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  sockaddr_in local{};
+  local.sin_family = AF_INET;
+  local.sin_port = htons(53);
+  local.sin_addr.s_addr = htonl(INADDR_ANY);
+  if (dnsSocket < 0 || bind(dnsSocket, reinterpret_cast<sockaddr*>(&local), sizeof(local)) < 0) {
+    Serial.println("[WebUI] DNS not available, the page does not open by itself");
+  }
+}
+
+// Not the DNSServer library, because it does not check the lengths inside a request
+static void answerDns() {
+  static constexpr int MAX_REQUEST = 512, HEADER = 12, ANSWER = 16;
+  static uint8_t packet[MAX_REQUEST + ANSWER];
+  sockaddr_in client{};
+  socklen_t clientSize = sizeof(client);
+  const int length = recvfrom(dnsSocket, packet, MAX_REQUEST, MSG_DONTWAIT,
+                              reinterpret_cast<sockaddr*>(&client), &clientSize);
+  // Only plain questions, one at a time
+  if (length < HEADER || (packet[2] & 0xF8) != 0 || packet[4] != 0 || packet[5] != 1) {
+    return;
+  }
+  int end = HEADER; // The name is a list of parts, each with its length in front, and ends with 0
+  while (end < length && packet[end] != 0) {
+    if (packet[end] > 63) {
+      return;
+    }
+    end += packet[end] + 1;
+  }
+  end += 5; // 0, type, class
+  if (end > length) {
+    return;
+  }
+  const bool isIpv4 = packet[end - 4] == 0 && packet[end - 3] == 1;
+  packet[2] |= 0x84; // Reply, authoritative
+  packet[3] = 0;
+  memset(packet + 6, 0, 6);
+  if (isIpv4) { // Other types get an empty answer
+    packet[7] = 1;
+    const IPAddress ip = WiFi.softAPIP();
+    // Name from the question, IPv4, valid for 0 s so that the phone forgets it on other networks
+    const uint8_t answer[ANSWER] = {0xC0, HEADER, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, ip[0], ip[1], ip[2], ip[3]};
+    memcpy(packet + end, answer, ANSWER);
+    end += ANSWER;
+  }
+  sendto(dnsSocket, packet, end, 0, reinterpret_cast<sockaddr*>(&client), clientSize);
+}
+
 static void handlePage() {
+  if (redirectToPage()) {
+    return;
+  }
   server.send_P(200, "text/html", WEB_PAGE);
 }
 
@@ -272,6 +346,7 @@ static void onChange() {
 
 static void webTask(void*) {
   for (;;) {
+    answerDns();
     server.handleClient();
 
     if (wifiRestartPending) {
@@ -300,7 +375,9 @@ void setupWebUI() {
   server.on("/pair", HTTP_POST, onChange<handlePair>);
   server.on("/resetStats", HTTP_POST, onChange<handleResetStats>);
   server.on("/wifiPassword", HTTP_POST, onChange<handleWifiPassword>);
+  server.onNotFound(handleNotFound);
   server.begin();
+  startDns();
 
   // Core 0, because loop() runs on core 1. Lowest priority, because the web server waits for a
   // stalled phone without a pause: with a higher one the watchdog would restart the Main Unit.
